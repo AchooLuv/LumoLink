@@ -1,0 +1,17 @@
+[package]
+name = "lumolink"
+version = "0.1.0"
+description = "流光 LumoLink"
+edition = "2021"
+rust-version = "1.82"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+lumo-core = { path = "../crates/lumo-core" }
