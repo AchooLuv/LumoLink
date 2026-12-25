@@ -33,7 +33,6 @@ export interface Item {
   vCodec: string | null;
   aCodec: string | null;
   probeState: number;
-  directPlay: boolean;
 }
 
 export interface QueryParams {
@@ -53,8 +52,8 @@ export interface QueryResult {
 export interface AppInfo {
   httpPort: number;
   httpToken: string;
-  ffmpeg: boolean;
-  ffmpegVersion: string | null;
+  mpv: boolean;
+  mpvVersion: string | null;
   dataDir: string;
   cacheDir: string;
   defaultDepth: number;
@@ -85,13 +84,6 @@ export interface Recipe {
   paramsLoaded: boolean;
 }
 
-export interface SubtitleTrack {
-  key: string;
-  label: string;
-  lang: string;
-  source: string;
-}
-
 export interface VideoInfo {
   id: number;
   name: string;
@@ -106,8 +98,6 @@ export interface VideoInfo {
   aCodec: string | null;
   pixFmt: string | null;
   container: string;
-  directPlay: boolean;
-  subtitles: SubtitleTrack[];
 }
 
 export interface UpdateInfo {
@@ -143,13 +133,10 @@ export async function initApi(): Promise<AppInfo> {
 
 export const thumbUrl = (it: Item, s = 480) => `${BASE}/thumb/${it.id}?s=${s}&v=${it.mtimeMs}`;
 export const proxyUrl = (it: Item, s = 2560) => `${BASE}/proxy/${it.id}?s=${s}&v=${it.mtimeMs}`;
-export const mediaUrl = (it: Item) => `${BASE}/media/${it.id}?v=${it.mtimeMs}`;
-export const streamUrl = (it: Item, t: number) => `${BASE}/stream/${it.id}?t=${t.toFixed(3)}`;
 export const previewUrl = (it: Item) => `${BASE}/preview/${it.id}?v=${it.mtimeMs}`;
 export const renderUrl = (it: Item, recipeId: string, strength: number, s = 1600, nonce = 0) =>
   `${BASE}/render/${it.id}?recipe=${encodeURIComponent(recipeId)}&strength=${strength}&s=${s}&v=${it.mtimeMs}&n=${nonce}`;
 export const recipeCoverUrl = (r: Recipe) => `${BASE}/recipe-cover/${encodeURIComponent(r.id)}`;
-export const subtitleUrl = (it: Item, key: string) => `${BASE}/subtitle/${it.id}?key=${encodeURIComponent(key)}`;
 
 export interface AppEvent {
   type: string;
@@ -177,6 +164,11 @@ export const api = {
     invoke<void>("export_recipe_image", { id, recipeId, strength, dest }),
   videoInfo: (id: number) => invoke<VideoInfo>("get_video_info", { id }),
   videoPlaylist: (params: QueryParams) => invoke<Item[]>("get_video_playlist", { params }),
+  playerOpen: (id: number, rect: { x: number; y: number; w: number; h: number }) =>
+    invoke<void>("player_open", { id, ...rect }),
+  playerSetRect: (rect: { x: number; y: number; w: number; h: number }) => invoke<void>("player_set_rect", rect),
+  playerCmd: (cmd: unknown[]) => invoke<void>("player_cmd", { cmd }),
+  playerClose: () => invoke<void>("player_close"),
   davStatus: () => invoke<DavStatus>("dav_status"),
   davStart: (port?: number) => invoke<DavStatus>("dav_start", { port: port ?? null }),
   davStop: () => invoke<DavStatus>("dav_stop"),

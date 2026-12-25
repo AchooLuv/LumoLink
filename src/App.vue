@@ -39,7 +39,7 @@ onMounted(async () => {
     library.info = info;
     library.defaultDepth = info.defaultDepth;
     await library.refreshRoots();
-    if (!info.ffmpeg) toast("未找到 FFmpeg，视频功能不可用", "error");
+    if (!info.mpv) toast("未找到 mpv 播放器组件，视频功能不可用", "error");
   } catch (e) {
     toast("初始化失败：" + String(e), "error");
   }

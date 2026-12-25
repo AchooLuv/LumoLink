@@ -22,15 +22,14 @@
 | 应用框架 | **Tauri 2** | Rust 后端 + WebView2 前端；安装包小、内存低、Windows 原生集成好 |
 | 前端 | **Vue 3 + TypeScript + Vite** | 动效与交互表现力最强（CSS / WAAPI / FLIP / Canvas / WebGL），虚拟列表生态成熟；与既往项目技术栈一致 |
 | 状态 | Pinia + 组合式 API | 轻量够用 |
-| 异步运行时 | tokio | HTTP 服务、FFmpeg 子进程、并发 IO |
+| 异步运行时 | tokio | HTTP 服务、并发 IO |
 | HTTP 服务 | axum / hyper | 一套代码同时承载「本地媒体服务」与「WebDAV」 |
 | 数据库 | SQLite（rusqlite，bundled，WAL） | 十万级条目的排序 / 过滤 / 增量重扫；零外部依赖 |
 | 图片解码 | `image` + `zune-jpeg` + `fast_image_resize` | 纯 Rust，SIMD 缩放 |
 | RAW | `rawler`（优先读内嵌 JPEG 预览） | 覆盖 NEF / NRW / CR2 / CR3 / ARW / RAF / DNG / ORF |
 | EXIF | `kamadak-exif` | 纯 Rust，支持 JPEG / TIFF 及 TIFF 结构的 RAW |
-| 视频 | **FFmpeg / ffprobe（内置精简构建）** | 随安装包分发，开箱即用；独立进程调用，LGPL 合规 |
+| 视频 | **mpv（内置单个 exe）** | 原生硬解与渲染（4K HEVC / 10bit / AV1 等），嵌入子窗口播放；元数据探测、缩略图、悬停预览片段也由 mpv 完成，不再需要 ffmpeg / ffprobe |
 | 云创目录 | reqwest + serde | 参考 NikonLink 的接口与缓存策略 |
-| 字幕 | Rust 侧转 WebVTT（`encoding_rs` 处理 GBK） | 前端 `<track>` 原生渲染，零额外依赖 |
 | 其它 | `walkdir`、`qrcode`、`argon2`、`tracing`、`anyhow/thiserror` | |
 
 ### 为什么不是纯 Rust GUI
@@ -48,7 +47,7 @@
 
 ### 其它已定细节
 
-- **FFmpeg 内置**：随安装包内置 LGPL 共享构建（BtbN `ffmpeg-master-latest-win64-lgpl-shared` 的 `bin/`，约 157MB，位于 `src-tauri/bin/` 并由 `bundle.resources` 入包）：H.264 / HEVC / 10bit / AV1 / VP9 等解码，H.264 编码使用 **OpenH264**（BSD，LGPL 构建内置，不引入 GPL 的 libx264）+ AAC，mp4 / mkv / webm / mov / avi / ts 解封装与 mp4 封装，scale / setpts / atempo 等滤镜。`ffmpeg.exe + ffprobe.exe` 独立进程调用，不链接进主程序；随包附 FFmpeg LICENSE。
+- **mpv 内置**：随安装包只分发一个 `mpv.exe`（约 118MB，位于 `src-tauri/bin/` 并由 `bundle.resources` 入包），由 mpv 原生完成硬解与渲染（H.264 / HEVC / 10bit / AV1 / VP9 等，字幕、音轨、倍速、全屏全部由 mpv 处理）。Rust 侧通过命名管道 JSON IPC 控制播放，并把 mpv 嵌入主窗口的 `LumoLinkMpvHost` 子窗口（`--wid`、`--vo=gpu-next --hwdec=auto-safe`）。元数据探测（`get_property`）、480px 缩略图（`--of=image2 --frames=1` 单帧输出 PNG 再转 JPEG）、悬停预览片段（`--of=mp4 --ovc=libx264 --start/--end` 编码 4 秒 480p 片段）也全部复用 mpv，不再内置 ffmpeg / ffprobe。
 - **WebView2 依赖**：Win11 自带；Win10 由 Edge 自动维护，安装包做静默引导安装即可。
 - **工具链现状**：实际使用 `x86_64-pc-windows-gnu`（rustc 1.100 + WinLibs MinGW-w64）完成构建与 NSIS 打包；WebView2 在本机 GNU 构建下需附加 `--no-sandbox` 启动参数（已写入 `tauri.conf.json`）。
 
@@ -72,9 +71,9 @@
 ┌──────────────────────── crates/lumo-core（内核，可单测）─────────────────┐
 │ catalog  根目录校验 · 扫描(流式/可取消) · SQLite 索引 · 查询分页           │
 │ media    图片探测/EXIF · 缩略图 · 代理图 · 滤镜渲染(CPU) · 导出            │
-│ video    ffprobe 探测 · 封面 · 悬停片段 · 直通判定 · 实时转码流 · 字幕     │
+│ video    mpv 探测元数据 · 封面 · 悬停片段 · 外挂字幕匹配                 │
 │ recipe   尼康云创目录抓取/缓存 · 滤镜解析 · LUT/色调/锐化                 │
-│ server   本地媒体 HTTP(缩略图/代理/渲染/播放/转码/字幕) + WebDAV          │
+│ server   本地媒体 HTTP(缩略图/代理/渲染) + WebDAV                         │
 │ store    设置 · 账号 · 缓存目录与容量管理                                 │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -96,7 +95,7 @@ LumoLink/
 ├─ crates/lumo-core/          # 领域内核（无 UI 依赖）
 │  ├─ catalog/  media/  video/  recipe/  server/  store/
 ├─ src-tauri/                 # Tauri 壳（命令、事件、窗口、打包配置）
-│  └─ bin/                    # 内置 ffmpeg.exe / ffprobe.exe（精简构建）
+│  └─ bin/                    # 内置 mpv.exe（单个可执行文件）
 ├─ src/                       # 前端
 │  ├─ design/                 # tokens、动效工具、基础组件
 │  ├─ pages/                  # 图片 / 视频 / 共享 / 设置
@@ -167,7 +166,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 
 - 每个根目录一个阻塞线程 `walkdir`（`max_depth`、`follow_links(false)`），不占 tokio 运行时。
 - **流式**：每 150ms 或每 500 条批量发事件给前端 + 批量写库；首批结果目标 < 0.5s 出现，UI 立即可用。
-- 图片在扫描时只多读一次文件头：`imagesize` 取宽高（微秒级），`kamadak-exif` 取拍摄时间（约 0.1–1ms）；视频只记 stat，宽高 / 时长 / 编码交给后台低优先级 ffprobe 队列补齐（`probe_state` 回填后事件通知局部刷新卡片比例与时长角标）。
+- 图片在扫描时只多读一次文件头：`imagesize` 取宽高（微秒级），`kamadak-exif` 取拍摄时间（约 0.1–1ms）；视频只记 stat，宽高 / 时长 / 编码交给后台低优先级探测队列（mpv `--vo=null --pause` + JSON IPC 读 `get_property`，等 `file-loaded` 后查询）补齐（`probe_state` 回填后事件通知局部刷新卡片比例与时长角标）。
 - 可取消：切换目录 / 删除根目录时置取消标记，批次边界检查后退出。
 
 ---
@@ -222,29 +221,24 @@ recipe/catalog.json  covers/ # 云创目录与封面
 
 ### 9.1 网格
 
-- 16:9 卡片；封面 `/thumb/{id}` 由 FFmpeg 取关键帧（`-ss min(1s, 10%) -frames:v 1 -vf scale=480:-2`），缓存；探测完成前用 16:9 占位 + 骨架微光。
+- 16:9 卡片；封面由 mpv 取帧（`--o=tmp.png --of=image2 --frames=1 --start=min(1s,10%) --vf=scale=480:-2` 输出单帧 PNG，Rust 侧转 JPEG q82 缓存）；探测完成前用 16:9 占位 + 骨架微光。
 - 卡片角标：时长（右下）、根目录名（左下，与图片一致）；鼠标悬停 250ms 后淡入预览。
 
-### 9.2 悬停预览（混合策略）
+### 9.2 悬停预览
 
-- 编码为 H.264 / VP9 / AV1 + 常见音频且容器为 mp4 / mov / webm → **直接播放原片**（`<video muted loop>` 指向 `/media/{id}`，Range 流式，零额外开销）。
-- 其它（HEVC、10bit、ProRes、MKV 内非常规编码等）→ 请求 `/preview/{id}`：首次触发 FFmpeg 生成 480p、4s、无音轨的 H.264 片段（从 10% 处开始），写缓存后返回；生成期间卡片显示细进度微光，第二次悬停即时播放。
+- 请求 `/m/{token}/preview/{id}`：首次触发 mpv 生成 480p、4s、无音轨的 H.264 片段（`--of=mp4 --ovc=libx264 --ovcopts=preset=veryfast,crf=30 --start --end --vf=scale=-2:480,format=yuv420p`，从 10% 处开始），写缓存后返回；生成期间卡片显示细进度微光，第二次悬停即时播放。
 - 鼠标移出立即暂停并淡出；同时只允许一个悬停预览在播。
 
 ### 9.3 播放器
 
-- 点击封面 → 播放视图（从卡片 FLIP 展开）：左侧大画面，右侧列表（当前库 / 当前根目录的全部视频，虚拟滚动，当前项高亮并自动滚动可见），右上角可展开「信息」面板（编码、分辨率、帧率、码率、时长、大小、路径）。
-- 自定义控制条（自动隐藏）：播放 / 暂停、时间轴、时间、音量、**倍速**、**字幕**、全屏、上一个 / 下一个；键盘：空格、←/→ 5s、↑/↓ 音量、Esc 退出。
-- **直通播放**：H.264 8bit MP4 / WebM（VP9/AV1）→ `/media/{id}` 支持 Range，原生 `<video>` 拖动。
-- **实时转码**：其余编码 → `/stream/{id}?t={秒}&speed={倍速}`，后端拉起
-  `ffmpeg -ss t -i file -c:v libopenh264 -b:v 2500k -maxrate 4000k -bufsize 8000k -pix_fmt yuv420p -g 48 -c:a aac -movflags frag_keyframe+empty_moov+default_base_moof -f mp4 pipe:1`，
-  分块写入响应；前端自定义时间轴：拖动时中止当前流、以新 `t` 重启，时间显示为 `t + currentTime`。管道背压天然实现暂停缓冲；关闭播放器即杀进程。
-- **倍速（0.5–3×）**：直通播放直接 `playbackRate`（Chromium 默认保留音调）；转码流优先 `playbackRate`，若后端转码跟不上（缓冲持续见底）则改用 `setpts=PTS/{speed}` + `atempo={speed}` 重启转码流，从源头降低输出帧率。
+- 点击封面 → 播放视图（从卡片 FLIP 展开）：左侧大画面（mpv 原生子窗口），右侧列表（当前库 / 当前根目录的全部视频，当前项高亮并自动滚动可见），右上角可展开「信息」面板（编码、分辨率、帧率、码率、时长、大小、路径）。
+- 播放引擎：`player_open` 拉起 `mpv.exe` 嵌入 `LumoLinkMpvHost` 子窗口（`--wid`、`--vo=gpu-next --hwdec=auto-safe`、`--no-osc`、`--input-default-bindings=no`），前端通过 `player_cmd` 走命名管道 JSON IPC 发命令（seek / pause / speed / volume / sid 等），mpv 事件（time-pos、duration、track-list、pause 等）按 10Hz 合并后推给前端。mpv 宿主窗口需要 `SetWindowPos(HWND_TOP)` 置顶，否则会被 WebView 子窗口遮住。
+- 自定义控制条（自动隐藏）：播放 / 暂停、时间轴、时间、音量、**倍速**、**字幕**、全屏、上一个 / 下一个；键盘：空格、←/→ 5s、↑/↓ 音量、Esc 退出（mpv 原生窗口抢焦点时由低级键盘钩子转发）。
 - **字幕**：
-  - 外挂：自动匹配视频同目录同名字幕（`影片.srt / .ass / .ssa / .vtt`，以及 `影片.zh.srt` 这类带语言后缀的）；Rust 侧统一转 WebVTT（ASS/SSA 去样式保留文本与换行；SRT 先按 UTF-8 解析，失败回退 GBK），前端用 `<track>` 渲染。
-  - 内嵌：MKV / MP4 内的文本字幕轨，ffprobe 列出后用 `ffmpeg -map 0:s:N -f webvtt` 按需提取；PGS / VobSub 等图形字幕不支持（菜单中标注「图形字幕不支持」）。
-  - 控制：字幕开关、轨道选择、延迟微调（±10s，0.1s 步进）；字幕字号 / 描边 / 位置后置。
-- 可选硬件编码（NVENC / QSV / AMF）作为设置项，失败自动回退 libopenh264（不是必需，v1 可后置）。
+  - 外挂：自动匹配视频同目录同名字幕（`影片.srt / .ass / .ssa / .vtt`，以及 `影片.zh.srt` 这类带语言后缀的），`file-loaded` 后 `sub-add <path> auto` 交给 mpv，不自动选中，在字幕菜单里选择。
+  - 内嵌：mkv / mp4 内的文本字幕轨由 mpv 的 `track-list` 直接列出，字幕渲染（含 ASS 样式）由 mpv 完成；PGS / VobSub 等图形字幕由 mpv 原生支持。
+  - 控制：字幕开关、轨道选择、延迟微调（±10s，0.1s 步进）。
+- **信息面板**：播放器 mpv 在 `file-loaded` 后通过 `get_property` 回传 duration / width / height / container-fps / video-params / track-list / file-format / file-size / metadata，前端直接显示，无需再起探测进程（1.5s 未收到时回退到独立探测兜底）。
 
 ---
 
@@ -314,7 +308,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 
 **禁止过度防御编程**
 
-- 错误只在真实边界处理：文件 IO、FFmpeg 子进程、网络请求、WebDAV 输入、用户输入；内部路径信任类型与不变量（如 `MediaId`、已校验的 `RootPath`、`enum MediaKind`）。
+- 错误只在真实边界处理：文件 IO、mpv 子进程与 IPC、网络请求、WebDAV 输入、用户输入；内部路径信任类型与不变量（如 `MediaId`、已校验的 `RootPath`、`enum MediaKind`）。
 - 不写无意义的重复校验、不吞错、不层层兜底；失败就明确报错并在 UI 可见。外部 JSON / XML 用最小必要解析。
 - 不用 `unwrap` 掩盖「不可能失败」，该传播的 `Result` 一路传播。
 
@@ -322,7 +316,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 
 - 懒加载优先：缩略图、代理图、视频封面、悬停片段、探测全部按需；扫描不预生成任何图像。
 - 流式与分页：扫描流式入库、查询分页、HTTP 流式、转码管道流式。
-- 有界并发：解码信号量、ffprobe 队列、转码进程单实例随播放器生命周期。
+- 有界并发：缩略图信号量、mpv 探测队列、播放器进程单实例随播放器生命周期。
 - 增量与缓存：重扫按 `(size, mtime)` 跳过；缓存键含 `(size, mtime)`；LRU 限额。
 - 预算：10 万条目库冷启动首屏 < 0.5s 出内容；常驻内存 < 200MB（不含 WebView）；滚动 60/120fps；WebDAV 传输内存与文件大小无关。
 
@@ -332,7 +326,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| M0 | 安装 Rust 工具链；Tauri 2 + Vue 3 脚手架；FFmpeg 精简构建入包；设计 tokens / 壳 / 导航 / 动效基础 | `tauri dev` 跑通，空壳动效顺滑，内置 ffmpeg 可调用 |
+| M0 | 安装 Rust 工具链；Tauri 2 + Vue 3 脚手架；mpv 入包；设计 tokens / 壳 / 导航 / 动效基础 | `tauri dev` 跑通，空壳动效顺滑，内置 mpv 可调用 |
 | M1 | 内核：根目录校验（图片 / 视频分开）、扫描、SQLite、本地 HTTP、图片缩略图；图片页虚拟瀑布流 | 添加多文件夹合并预览、深度限制、10 万文件不卡 |
 | M2 | 图片详情：EXIF、取色器、左右切换、FLIP 过渡 | 切换流畅，取色准确 |
 | M3 | 视频：探测、封面、悬停预览、播放器（列表 / 信息 / 倍速 / 字幕 / 转码） | 直通与转码播放、拖动、倍速、外挂与内嵌字幕、列表切换 |
@@ -345,7 +339,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 ## 14. 已确认决策（2026-12-24）
 
 1. 前端栈：**Tauri 2 + Vue 3 + TS**（唯一待确认项：是否接受 WebView2 方案，见 §2）。
-2. FFmpeg：**随安装包内置**（精简 LGPL 构建）。
+2. mpv：**随安装包内置**（单个 `mpv.exe`，播放、探测、缩略图、预览统一由它完成）。
 3. 文件夹：**图片库、视频库分开配置**，各自维护根目录列表；深度默认 5、范围 1–10。
 4. WebDAV：只读 / 读写两种权限，默认只读；**v1 不做 HTTPS**。
 5. 播放器：**内置**，支持**倍速（0.5–3×）**与**字幕（外挂 + 内嵌文本轨）**。

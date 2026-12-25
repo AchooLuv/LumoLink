@@ -22,12 +22,7 @@
   --grad-soft: linear-gradient(115deg, rgba(110, 231, 249, 0.16), rgba(139, 92, 246, 0.16) 52%, rgba(244, 114, 182, 0.16));
   --danger: #f87171;
   --ok: #34d399;
-  --radius-s: 8px;
-  --radius-m: 12px;
-  --radius-l: 18px;
-  --radius-xl: 24px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-1: 120ms;
   --dur-2: 180ms;
   --dur-3: 260ms;
@@ -298,13 +293,6 @@ a {
 
 .num {
   font-variant-numeric: tabular-nums;
-}
-
-.grad-text {
-  background: var(--grad);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 
 .glass {
@@ -592,11 +580,6 @@ input[type="range"]:hover::-webkit-slider-thumb {
   mask-composite: exclude;
   pointer-events: none;
   opacity: 0.8;
-}
-
-.empty-hint {
-  color: var(--text-3);
-  font-size: 13px;
 }
 
 .spinner {

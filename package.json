@@ -1,14 +1,16 @@
 {
   "name": "lumolink",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "test:unit": "node --experimental-strip-types --test tests/queryPages.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "sign": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign.ps1",
+    "tauri:build:signed": "npm run sign -- -Build",
     "sign:cert": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/init-dev-cert.ps1"
   },
   "dependencies": {

@@ -1,23 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import {
-  api,
-  formatBytes,
-  formatDuration,
-  mediaUrl,
-  streamUrl,
-  subtitleUrl,
-  thumbUrl,
-  type Item,
-  type VideoInfo,
-} from "../api";
-import { toast } from "../toast";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { api, formatBytes, formatDuration, thumbUrl, type Item, type VideoInfo } from "../api";
 import Icon from "./Icon.vue";
 
-interface Cue {
-  start: number;
-  end: number;
-  text: string;
+interface SubTrack {
+  id: number;
+  title: string;
+  lang: string;
+  external: boolean;
 }
 
 const props = defineProps<{
@@ -33,7 +24,6 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 
 const overlayEl = ref<HTMLElement | null>(null);
 const stageEl = ref<HTMLElement | null>(null);
-const videoEl = ref<HTMLVideoElement | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 const timelineEl = ref<HTMLElement | null>(null);
 
@@ -43,8 +33,6 @@ const info = ref<VideoInfo | null>(null);
 const infoLoading = ref(false);
 const errorMsg = ref("");
 
-const src = ref("");
-const offset = ref(0);
 const playing = ref(false);
 const buffering = ref(true);
 const curTime = ref(0);
@@ -59,35 +47,35 @@ const controlsVisible = ref(true);
 const speedMenu = ref(false);
 const subMenu = ref(false);
 
-const subKey = ref("");
-const subCues = ref<Cue[]>([]);
+const subTracks = ref<SubTrack[]>([]);
+const subKey = ref(0);
 const subDelay = ref(0);
-const subLoading = ref(false);
 
 const dragging = ref(false);
 const dragRatio = ref(0);
 const fullscreen = ref(false);
 const closing = ref(false);
 
-let pendingAutoplay = false;
+let playerActive = false;
 let hideTimer = 0;
+let syncTimer = 0;
+let infoTimer = 0;
 let closingFlag = false;
+let ro: ResizeObserver | null = null;
+let unlisteners: UnlistenFn[] = [];
+let loadSeq = 0;
+let loadQueue: Promise<void> = Promise.resolve();
 
-const mode = computed<"direct" | "transcode">(() => (info.value?.directPlay ? "direct" : "transcode"));
 const progress = computed(() => {
   if (dragging.value) return dragRatio.value;
   return duration.value > 0 ? Math.min(1, curTime.value / duration.value) : 0;
-});
-const currentCue = computed(() => {
-  const t = curTime.value - subDelay.value;
-  return subCues.value.find((c) => t >= c.start && t <= c.end)?.text ?? "";
 });
 const currentIndex = computed(() => playlist.value.findIndex((p) => p.id === current.value.id));
 
 const infoRows = computed(() => {
   const i = info.value;
   if (!i) return [];
-  const rows: { k: string; v: string }[] = [
+  return [
     { k: "文件名", v: i.name },
     { k: "容器", v: i.container || "—" },
     { k: "视频编码", v: i.vCodec + (i.pixFmt ? ` · ${i.pixFmt}` : "") },
@@ -97,10 +85,8 @@ const infoRows = computed(() => {
     { k: "码率", v: i.bitrate ? `${(i.bitrate / 1_000_000).toFixed(1)} Mbps` : "—" },
     { k: "时长", v: formatDuration(i.durationMs) },
     { k: "大小", v: formatBytes(i.size) },
-    { k: "播放方式", v: i.directPlay ? "直通播放" : "实时转码（H.264 / AAC）" },
     { k: "路径", v: i.path },
   ];
-  return rows;
 });
 
 function fmtTime(sec: number): string {
@@ -122,88 +108,49 @@ function showControls() {
   }, 2600);
 }
 
-async function tryPlay() {
-  const v = videoEl.value;
-  if (!v) return;
-  try {
-    await v.play();
-    playing.value = true;
-  } catch {
-    playing.value = false;
-  }
+/* ---------- mpv 原生窗口定位 ---------- */
+
+function stageRect() {
+  const el = stageEl.value;
+  if (!el) return { x: 0, y: 0, w: 1, h: 1 };
+  const r = el.getBoundingClientRect();
+  const d = window.devicePixelRatio || 1;
+  return {
+    x: Math.round(r.left * d),
+    y: Math.round(r.top * d),
+    w: Math.max(1, Math.round(r.width * d)),
+    h: Math.max(1, Math.round(r.height * d)),
+  };
+}
+
+function syncRect() {
+  if (!playerActive) return;
+  void api.playerSetRect(stageRect()).catch(() => undefined);
+}
+
+function scheduleSync() {
+  window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(syncRect, 30);
+}
+
+/* ---------- 播放控制 ---------- */
+
+function cmd(args: unknown[]) {
+  if (!playerActive) return;
+  void api.playerCmd(args).catch(() => undefined);
 }
 
 function togglePlay() {
-  const v = videoEl.value;
-  if (!v || errorMsg.value) return;
-  if (v.paused) void tryPlay();
-  else v.pause();
-}
-
-function setSrc(url: string, autoplay: boolean) {
-  pendingAutoplay = autoplay;
-  buffering.value = true;
-  errorMsg.value = "";
-  src.value = url;
-}
-
-function onVideoError() {
-  if (!src.value) return;
-  errorMsg.value = "视频播放失败";
-  buffering.value = false;
-  infoLoading.value = false;
-}
-
-watch(src, async () => {
-  await nextTick();
-  videoEl.value?.load();
-});
-
-function onLoadedMetadata() {
-  const v = videoEl.value;
-  if (!v) return;
-  infoLoading.value = false;
-  v.playbackRate = rate.value;
-  v.volume = volume.value;
-  v.muted = muted.value;
-  if (pendingAutoplay) {
-    pendingAutoplay = false;
-    void tryPlay();
-  }
-}
-
-function updateBuffered() {
-  const v = videoEl.value;
-  if (!v) return;
-  const b = v.buffered;
-  if (!b.length || duration.value <= 0) {
-    bufferedRatio.value = 0;
-    return;
-  }
-  const end = b.end(b.length - 1);
-  const abs = mode.value === "direct" ? end : offset.value + end;
-  bufferedRatio.value = Math.min(1, abs / duration.value);
-}
-
-function onTimeUpdate() {
-  const v = videoEl.value;
-  if (!v) return;
-  curTime.value = mode.value === "direct" ? v.currentTime : offset.value + v.currentTime;
-  updateBuffered();
+  if (!playerActive || errorMsg.value) return;
+  cmd(["cycle", "pause"]);
 }
 
 function seekTo(t: number) {
-  const v = videoEl.value;
-  if (!v || !info.value) return;
+  if (!playerActive) return;
   t = Math.max(0, Math.min(Math.max(0, duration.value - 0.15), t));
-  if (mode.value === "direct") {
-    v.currentTime = t;
-    curTime.value = t;
-  } else {
-    offset.value = t;
-    curTime.value = t;
-    setSrc(streamUrl(current.value, t), true);
-  }
+  curTime.value = t;
+  bufferedRatio.value = duration.value > 0 ? Math.min(1, t / duration.value) : 0;
+  cmd(["seek", t, "absolute", "exact"]);
 }
 
 function seekBy(delta: number) {
@@ -227,7 +174,7 @@ function onTimelineMove(e: PointerEvent) {
   if (!dragging.value) return;
   dragRatio.value = ratioFromEvent(e);
 }
-function onTimelineUp(e: PointerEvent) {
+function onTimelineUp() {
   if (!dragging.value) return;
   dragging.value = false;
   seekTo(dragRatio.value * duration.value);
@@ -236,8 +183,7 @@ function onTimelineUp(e: PointerEvent) {
 function setRate(r: number) {
   rate.value = r;
   speedMenu.value = false;
-  const v = videoEl.value;
-  if (v) v.playbackRate = r;
+  cmd(["set_property", "speed", r]);
 }
 
 function toggleMute() {
@@ -245,119 +191,125 @@ function toggleMute() {
 }
 
 watch([volume, muted], () => {
-  const v = videoEl.value;
-  if (!v) return;
-  v.volume = volume.value;
-  v.muted = muted.value;
+  cmd(["set_property", "volume", Math.round(volume.value * 100)]);
+  cmd(["set_property", "mute", muted.value]);
 });
 
-function parseTime(s: string): number {
-  const m = s.trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
-  if (!m) return 0;
-  const h = m[1] ? parseInt(m[1], 10) : 0;
-  return h * 3600 + parseInt(m[2], 10) * 60 + parseInt(m[3], 10) + parseInt(m[4].padEnd(3, "0"), 10) / 1000;
-}
-
-function parseVtt(text: string): Cue[] {
-  const cues: Cue[] = [];
-  const blocks = text.replace(/\r/g, "").split(/\n{2,}/);
-  for (const block of blocks) {
-    const lines = block.split("\n");
-    const idx = lines.findIndex((l) => l.includes("-->"));
-    if (idx < 0) continue;
-    const parts = lines[idx].split("-->");
-    if (parts.length < 2) continue;
-    const start = parseTime(parts[0]);
-    const end = parseTime(parts[1].trim().split(/\s+/)[0]);
-    const body = lines
-      .slice(idx + 1)
-      .join("\n")
-      .replace(/<[^>]+>/g, "")
-      .trim();
-    if (body && end > start) cues.push({ start, end, text: body });
-  }
-  cues.sort((a, b) => a.start - b.start);
-  return cues;
-}
-
-async function selectSub(key: string) {
+function selectSub(id: number) {
   subMenu.value = false;
-  if (!key) {
-    subKey.value = "";
-    subCues.value = [];
-    return;
-  }
-  subLoading.value = true;
-  try {
-    const res = await fetch(subtitleUrl(current.value, key));
-    if (!res.ok) throw new Error("字幕加载失败");
-    const text = await res.text();
-    const cues = parseVtt(text);
-    subCues.value = cues;
-    subKey.value = key;
-    subDelay.value = 0;
-    if (!cues.length) toast("该字幕没有可显示的文本", "error");
-  } catch (e) {
-    toast(String(e), "error");
-  } finally {
-    subLoading.value = false;
-  }
+  subKey.value = id;
+  if (!id) cmd(["set_property", "sid", "no"]);
+  else cmd(["set_property", "sid", id]);
 }
 
 function nudgeDelay(d: number) {
   subDelay.value = Math.round((subDelay.value + d) * 10) / 10;
+  cmd(["set_property", "sub-delay", subDelay.value]);
 }
 
-async function loadPlaylist() {
-  try {
-    playlist.value = await api.videoPlaylist({
-      scope: "video",
-      rootIds: props.rootIds,
-      sort: props.sort,
-      search: props.search || undefined,
-      offset: 0,
-      limit: 500,
-    });
-  } catch {
-    playlist.value = [current.value];
+function subLabel(t: SubTrack, i: number): string {
+  if (t.title) return t.title;
+  if (t.lang) return t.lang;
+  return t.external ? `外挂字幕 ${i + 1}` : `内嵌字幕 ${i + 1}`;
+}
+
+/* ---------- 播放器事件 ---------- */
+
+function onMpvEvent(ev: any) {
+  if (!ev || typeof ev !== "object") return;
+  if (ev.event === "property-change") {
+    const name = ev.name as string;
+    const data = ev.data;
+    switch (name) {
+      case "time-pos":
+        if (typeof data === "number") {
+          if (!dragging.value) curTime.value = data;
+          if (buffering.value && playing.value) buffering.value = false;
+        }
+        break;
+      case "duration":
+        if (typeof data === "number" && data > 0) duration.value = data;
+        break;
+      case "pause":
+        if (typeof data === "boolean") {
+          playing.value = !data;
+          if (data) buffering.value = false;
+        }
+        break;
+      case "track-list":
+        if (Array.isArray(data)) {
+          subTracks.value = data
+            .filter((t: any) => t && t.type === "sub" && typeof t.id === "number")
+            .map((t: any) => ({ id: t.id, title: t.title || "", lang: t.lang || "", external: !!t.external }));
+        }
+        break;
+      case "volume":
+        if (typeof data === "number") volume.value = Math.min(1, Math.max(0, data / 100));
+        break;
+      case "mute":
+        if (typeof data === "boolean") muted.value = data;
+        break;
+      case "speed":
+        if (typeof data === "number") rate.value = data;
+        break;
+      case "sub-delay":
+        if (typeof data === "number") subDelay.value = Math.round(data * 10) / 10;
+        break;
+      case "sid":
+        subKey.value = typeof data === "number" ? data : 0;
+        break;
+      case "paused-for-cache":
+        if (typeof data === "boolean") buffering.value = data;
+        break;
+      case "demuxer-cache-time":
+        if (typeof data === "number" && duration.value > 0) {
+          bufferedRatio.value = Math.min(1, Math.max(0, (curTime.value + data) / duration.value));
+        }
+        break;
+    }
+  } else if (ev.event === "meta") {
+    // 播放器 mpv 在 file-loaded 后直接回传的元数据（正常路径，无需二次探测）
+    window.clearTimeout(infoTimer);
+    const d = ev.data;
+    if (d) {
+      info.value = {
+        id: current.value.id,
+        name: current.value.name,
+        path: current.value.path,
+        size: current.value.size,
+        durationMs: d.durationMs ?? 0,
+        width: d.width ?? 0,
+        height: d.height ?? 0,
+        fps: d.fps ?? null,
+        bitrate: d.bitrate ?? null,
+        vCodec: d.vCodec ?? "",
+        aCodec: d.aCodec ?? null,
+        pixFmt: d.pixFmt ?? null,
+        container: d.container ?? "",
+      };
+      if (d.durationMs > 0) duration.value = d.durationMs / 1000;
+    } else {
+      info.value = null;
+    }
+    infoLoading.value = false;
+  } else if (ev.event === "file-loaded") {
+    buffering.value = false;
+  } else if (ev.event === "end-file") {
+    if (ev.reason === "eof") onEnded();
+    else if (ev.reason === "error") void playerFail("视频播放失败");
   }
 }
 
-async function loadCurrent(item: Item, autoplay: boolean) {
-  const v = videoEl.value;
-  if (v) v.pause();
-  current.value = item;
-  info.value = null;
-  infoLoading.value = true;
-  errorMsg.value = "";
+async function playerFail(msg: string) {
+  if (errorMsg.value) return;
+  errorMsg.value = msg;
+  buffering.value = false;
   playing.value = false;
-  buffering.value = true;
-  curTime.value = 0;
-  offset.value = 0;
-  bufferedRatio.value = 0;
-  duration.value = item.durationMs ? item.durationMs / 1000 : 0;
-  subKey.value = "";
-  subCues.value = [];
-  subDelay.value = 0;
-  speedMenu.value = false;
-  subMenu.value = false;
-  const id = item.id;
-  try {
-    const inf = await api.videoInfo(id);
-    if (current.value.id !== id) return;
-    info.value = inf;
-    duration.value = inf.durationMs / 1000;
-    if (inf.directPlay) {
-      setSrc(mediaUrl(item), autoplay);
-    } else {
-      offset.value = 0;
-      setSrc(streamUrl(item, 0), autoplay);
-    }
-  } catch (e) {
-    if (current.value.id !== id) return;
-    errorMsg.value = "读取视频信息失败：" + String(e);
-    infoLoading.value = false;
-    buffering.value = false;
+  infoLoading.value = false;
+  window.clearTimeout(infoTimer);
+  if (playerActive) {
+    playerActive = false;
+    await api.playerClose().catch(() => undefined);
   }
 }
 
@@ -387,6 +339,8 @@ function toggleFullscreen() {
 
 function onFullscreenChange() {
   fullscreen.value = !!document.fullscreenElement;
+  scheduleSync();
+  window.setTimeout(syncRect, 150);
 }
 
 function closeMenus() {
@@ -394,43 +348,154 @@ function closeMenus() {
   subMenu.value = false;
 }
 
+/* ---------- 键盘 ---------- */
+
+function handleKey(key: string) {
+  if (key === "escape") {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+      return;
+    }
+    void close();
+  } else if (key === "space") togglePlay();
+  else if (key === "left") seekBy(-5);
+  else if (key === "right") seekBy(5);
+  else if (key === "up") volume.value = Math.min(1, Math.round((volume.value + 0.05) * 100) / 100);
+  else if (key === "down") volume.value = Math.max(0, Math.round((volume.value - 0.05) * 100) / 100);
+  else if (key === "m") toggleMute();
+  else if (key === "f") toggleFullscreen();
+  showControls();
+}
+
 function onKey(e: KeyboardEvent) {
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") return;
-  if (e.key === "Escape") {
-    if (document.fullscreenElement) return;
-    e.preventDefault();
-    void close();
-  } else if (e.key === " ") {
-    e.preventDefault();
-    togglePlay();
-  } else if (e.key === "ArrowLeft") {
-    e.preventDefault();
-    seekBy(-5);
-  } else if (e.key === "ArrowRight") {
-    e.preventDefault();
-    seekBy(5);
-  } else if (e.key === "ArrowUp") {
-    e.preventDefault();
-    volume.value = Math.min(1, Math.round((volume.value + 0.05) * 100) / 100);
-  } else if (e.key === "ArrowDown") {
-    e.preventDefault();
-    volume.value = Math.max(0, Math.round((volume.value - 0.05) * 100) / 100);
-  } else if (e.key === "m" || e.key === "M") {
-    toggleMute();
+  const map: Record<string, string> = {
+    " ": "space",
+    Escape: "escape",
+    ArrowLeft: "left",
+    ArrowRight: "right",
+    ArrowUp: "up",
+    ArrowDown: "down",
+    m: "m",
+    M: "m",
+    f: "f",
+    F: "f",
+  };
+  const k = map[e.key];
+  if (!k) return;
+  // 全屏时 Esc 由浏览器自己退出全屏，避免连带把播放器关掉
+  if (k === "escape" && document.fullscreenElement) return;
+  e.preventDefault();
+  handleKey(k);
+}
+
+/* ---------- 数据加载 ---------- */
+
+async function loadPlaylist() {
+  try {
+    playlist.value = await api.videoPlaylist({
+      scope: "video",
+      rootIds: props.rootIds,
+      sort: props.sort,
+      search: props.search || undefined,
+      offset: 0,
+      limit: 500,
+    });
+  } catch {
+    playlist.value = [current.value];
   }
-  showControls();
+}
+
+async function loadCurrentNow(item: Item, autoplay: boolean, seq: number) {
+  if (closingFlag || seq !== loadSeq) return;
+  const id = item.id;
+  current.value = item;
+  info.value = null;
+  infoLoading.value = true;
+  errorMsg.value = "";
+  playing.value = false;
+  buffering.value = true;
+  curTime.value = 0;
+  bufferedRatio.value = 0;
+  duration.value = item.durationMs ? item.durationMs / 1000 : 0;
+  subKey.value = 0;
+  subDelay.value = 0;
+  subTracks.value = [];
+  speedMenu.value = false;
+  subMenu.value = false;
+  if (playerActive) {
+    playerActive = false;
+    await api.playerClose().catch(() => undefined);
+  }
+  if (closingFlag || seq !== loadSeq) return;
+  // 视频信息由播放器 mpv 的 meta 事件回传；若 1.5s 内没收到（如事件丢失），
+  // 再用独立的 mpv 探测兜底
+  window.clearTimeout(infoTimer);
+  infoTimer = window.setTimeout(() => {
+    if (infoLoading.value && current.value.id === id) void loadInfo(id);
+  }, 1500);
+  await nextTick();
+  if (closingFlag || seq !== loadSeq) return;
+  try {
+    await api.playerOpen(id, stageRect());
+    if (closingFlag || seq !== loadSeq || current.value.id !== id) {
+      await api.playerClose().catch(() => undefined);
+      return;
+    }
+    playerActive = true;
+    cmd(["set_property", "volume", Math.round(volume.value * 100)]);
+    cmd(["set_property", "mute", muted.value]);
+    cmd(["set_property", "speed", rate.value]);
+    if (!autoplay) cmd(["set_property", "pause", true]);
+  } catch (e) {
+    if (current.value.id !== id) return;
+    errorMsg.value = "视频播放失败：" + String(e);
+    buffering.value = false;
+    playing.value = false;
+  }
+}
+
+// `player_open` 启动原生子窗口和 mpv 进程，必须串行执行。
+// 否则连续切集时旧请求可能晚于新请求返回并误关掉新会话。
+function loadCurrent(item: Item, autoplay: boolean): Promise<void> {
+  const seq = ++loadSeq;
+  const job = loadQueue.then(() => loadCurrentNow(item, autoplay, seq));
+  loadQueue = job.catch(() => undefined);
+  return job;
+}
+
+async function loadInfo(id: number) {
+  try {
+    const inf = await api.videoInfo(id);
+    if (current.value.id !== id || info.value) return;
+    info.value = inf;
+    if (inf.durationMs > 0) duration.value = inf.durationMs / 1000;
+  } catch {
+    if (current.value.id === id && !info.value) info.value = null;
+  } finally {
+    if (current.value.id === id) infoLoading.value = false;
+  }
 }
 
 async function close() {
   if (closingFlag) return;
   closingFlag = true;
+  loadSeq++;
   closing.value = true;
   window.clearTimeout(hideTimer);
+  window.clearTimeout(syncTimer);
+  window.clearTimeout(infoTimer);
   window.removeEventListener("keydown", onKey);
+  window.removeEventListener("resize", scheduleSync);
   window.removeEventListener("fullscreenchange", onFullscreenChange);
-  const v = videoEl.value;
-  if (v) v.pause();
+  ro?.disconnect();
+  ro = null;
+  for (const u of unlisteners) u();
+  unlisteners = [];
+  playerActive = false;
+  await loadQueue.catch(() => undefined);
+  await api.playerClose().catch(() => undefined);
   const el = overlayEl.value;
   if (el) {
     const anim = el.animate([{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.975)" }], {
@@ -459,22 +524,36 @@ watch(playing, (v) => {
 
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
+  window.addEventListener("resize", scheduleSync);
   window.addEventListener("fullscreenchange", onFullscreenChange);
+  unlisteners.push(await listen<any>("mpv-event", (e) => onMpvEvent(e.payload)));
+  unlisteners.push(await listen<string>("mpv-key", (e) => handleKey(e.payload)));
+  unlisteners.push(await listen("mpv-mouse", () => showControls()));
+  unlisteners.push(await listen("mpv-click", () => togglePlay()));
+  unlisteners.push(await listen("mpv-dblclick", () => toggleFullscreen()));
   showControls();
   void loadPlaylist();
   await nextTick();
+  if (stageEl.value) {
+    ro = new ResizeObserver(() => scheduleSync());
+    ro.observe(stageEl.value);
+  }
   await loadCurrent(props.item, true);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
+  window.removeEventListener("resize", scheduleSync);
   window.removeEventListener("fullscreenchange", onFullscreenChange);
   window.clearTimeout(hideTimer);
-  const v = videoEl.value;
-  if (v) {
-    v.pause();
-    v.removeAttribute("src");
-    v.load();
+  window.clearTimeout(syncTimer);
+  window.clearTimeout(infoTimer);
+  ro?.disconnect();
+  for (const u of unlisteners) u();
+  unlisteners = [];
+  if (playerActive) {
+    playerActive = false;
+    void api.playerClose().catch(() => undefined);
   }
 });
 </script>
@@ -495,39 +574,16 @@ onBeforeUnmount(() => {
         </span>
       </div>
       <div class="p-badges">
-        <span class="tag" :class="mode">{{ mode === "direct" ? "直通播放" : "实时转码" }}</span>
+        <span class="tag mpv">MPV 原生解码</span>
         <span v-if="info?.vCodec" class="tag mono">{{ info.vCodec.toUpperCase() }}</span>
       </div>
     </header>
 
     <div class="p-main">
       <div ref="stageEl" class="p-stage" @click="togglePlay" @dblclick="toggleFullscreen">
-        <video
-          ref="videoEl"
-          class="video"
-          :src="src || undefined"
-          playsinline
-          preload="auto"
-          @loadedmetadata="onLoadedMetadata"
-          @play="playing = true"
-          @pause="playing = false"
-          @timeupdate="onTimeUpdate"
-          @progress="updateBuffered"
-          @waiting="buffering = true"
-          @playing="buffering = false"
-          @canplay="buffering = false"
-          @ended="onEnded"
-          @error="onVideoError"
-        />
-        <div v-if="buffering && !errorMsg" class="buffering">
-          <span class="spinner" />
-        </div>
         <div v-if="errorMsg" class="p-error">
           <Icon name="info" :size="26" />
           <span>{{ errorMsg }}</span>
-        </div>
-        <div v-if="currentCue" class="subtitle" :class="{ raised: controlsVisible }">
-          {{ currentCue }}
         </div>
       </div>
 
@@ -554,14 +610,11 @@ onBeforeUnmount(() => {
 
         <div v-else class="info-list">
           <div v-if="infoLoading" class="side-empty"><span class="spinner" /></div>
+          <div v-else-if="!info" class="side-empty">读取视频信息失败</div>
           <template v-else>
             <div v-for="row in infoRows" :key="row.k" class="info-row">
               <span class="k">{{ row.k }}</span>
               <span class="v">{{ row.v }}</span>
-            </div>
-            <div v-if="info?.subtitles.length" class="info-row">
-              <span class="k">字幕轨</span>
-              <span class="v">{{ info.subtitles.map((s) => s.label).join("、") }}</span>
             </div>
           </template>
         </div>
@@ -598,6 +651,7 @@ onBeforeUnmount(() => {
           <Icon name="chevron-right" :size="19" />
         </button>
         <div class="time num">
+          <span v-if="buffering" class="spinner buf-spin" />
           <span class="cur">{{ fmtTime(curTime) }}</span>
           <span class="sep">/</span>
           <span>{{ fmtTime(duration) }}</span>
@@ -644,26 +698,25 @@ onBeforeUnmount(() => {
             @click="subMenu = !subMenu; speedMenu = false"
           >
             <Icon name="subtitles" :size="18" />
-            <span v-if="subLoading" class="spinner" style="width: 11px; height: 11px" />
           </button>
           <Transition name="pop">
             <div v-if="subMenu" class="popover sub-pop">
               <div class="pop-title">字幕</div>
-              <button class="pop-item" :class="{ active: !subKey }" @click="selectSub('')">
+              <button class="pop-item" :class="{ active: !subKey }" @click="selectSub(0)">
                 <span>关闭</span>
                 <Icon v-if="!subKey" name="check" :size="14" />
               </button>
               <button
-                v-for="t in info?.subtitles ?? []"
-                :key="t.key"
+                v-for="(t, i) in subTracks"
+                :key="t.id"
                 class="pop-item"
-                :class="{ active: subKey === t.key }"
-                @click="selectSub(t.key)"
+                :class="{ active: subKey === t.id }"
+                @click="selectSub(t.id)"
               >
-                <span>{{ t.label }}</span>
-                <Icon v-if="subKey === t.key" name="check" :size="14" />
+                <span>{{ subLabel(t, i) }}</span>
+                <Icon v-if="subKey === t.id" name="check" :size="14" />
               </button>
-              <div v-if="!info?.subtitles.length" class="pop-empty">未找到字幕</div>
+              <div v-if="!subTracks.length" class="pop-empty">未找到字幕</div>
               <template v-if="subKey">
                 <div class="pop-title delay-title">字幕延迟</div>
                 <div class="delay-row">
@@ -788,15 +841,10 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(12px);
   color: var(--text-1);
 }
-.tag.direct {
-  border-color: rgba(52, 211, 153, 0.4);
-  color: var(--state-on-text);
-  background: rgba(52, 211, 153, 0.12);
-}
-.tag.transcode {
-  border-color: rgba(251, 191, 36, 0.4);
-  color: var(--warn-text);
-  background: rgba(251, 191, 36, 0.1);
+.tag.mpv {
+  border-color: rgba(110, 231, 249, 0.4);
+  color: var(--accent-1);
+  background: rgba(110, 231, 249, 0.1);
 }
 .tag.mono {
   font-family: var(--mono);
@@ -822,32 +870,6 @@ onBeforeUnmount(() => {
   box-shadow: var(--stage-shadow);
   cursor: pointer;
 }
-.video {
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: contain;
-  background: #000;
-}
-.buffering {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 54px;
-  height: 54px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: rgba(10, 12, 18, 0.55);
-  backdrop-filter: blur(14px);
-  border: 1px solid var(--line);
-  pointer-events: none;
-}
-.buffering .spinner {
-  width: 22px;
-  height: 22px;
-}
 .p-error {
   position: absolute;
   inset: 0;
@@ -859,30 +881,6 @@ onBeforeUnmount(() => {
   color: var(--text-2);
   font-size: 13px;
   background: rgba(6, 7, 11, 0.7);
-}
-.subtitle {
-  position: absolute;
-  left: 50%;
-  bottom: 34px;
-  transform: translateX(-50%);
-  max-width: 86%;
-  padding: 5px 16px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(8px);
-  color: #fff;
-  font-size: 25px;
-  font-weight: 600;
-  line-height: 1.45;
-  text-align: center;
-  white-space: pre-wrap;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.8);
-  pointer-events: none;
-  transition: bottom 260ms var(--ease);
-  z-index: 3;
-}
-.subtitle.raised {
-  bottom: 96px;
 }
 .p-side {
   flex: none;
@@ -1150,6 +1148,12 @@ onBeforeUnmount(() => {
 }
 .time .sep {
   opacity: 0.4;
+}
+.buf-spin {
+  width: 11px;
+  height: 11px;
+  align-self: center;
+  margin-right: 2px;
 }
 .spacer {
   flex: 1;

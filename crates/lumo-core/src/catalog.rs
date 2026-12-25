@@ -8,6 +8,7 @@ use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::db::Db;
 use crate::events::AppEvent;
 use crate::Core;
 
@@ -93,7 +94,6 @@ pub struct Item {
     pub v_codec: Option<String>,
     pub a_codec: Option<String>,
     pub probe_state: i64,
-    pub direct_play: bool,
 }
 
 fn file_name_of(rel: &str) -> String {
@@ -102,7 +102,7 @@ fn file_name_of(rel: &str) -> String {
 
 fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let rel_path: String = row.get(5)?;
-    let root_path: String = row.get(17)?;
+    let root_path: String = row.get(16)?;
     let abs = Path::new(&root_path).join(&rel_path);
     Ok(Item {
         id: row.get(0)?,
@@ -123,11 +123,10 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         v_codec: row.get(13)?,
         a_codec: row.get(14)?,
         probe_state: row.get(15)?,
-        direct_play: row.get::<_, i64>(16)? != 0,
     })
 }
 
-const ITEM_SELECT: &str = "SELECT i.id, i.root_id, r.name, r.color, r.scope, i.rel_path, i.kind, i.size, i.mtime_ms, i.width, i.height, i.taken_at, i.duration_ms, i.v_codec, i.a_codec, i.probe_state, i.direct_play, r.path FROM items i JOIN roots r ON r.id = i.root_id";
+const ITEM_SELECT: &str = "SELECT i.id, i.root_id, r.name, r.color, r.scope, i.rel_path, i.kind, i.size, i.mtime_ms, i.width, i.height, i.taken_at, i.duration_ms, i.v_codec, i.a_codec, i.probe_state, r.path FROM items i JOIN roots r ON r.id = i.root_id";
 
 pub fn list_roots(core: &Core, scope: &str) -> Result<Vec<Root>, String> {
     core.db
@@ -356,15 +355,19 @@ pub fn query_items(core: &Core, params: &QueryParams) -> Result<QueryResult, Str
 }
 
 pub fn pending_video_ids(core: &Core, root_id: Option<i64>) -> Vec<i64> {
-    core.db
+    pending_video_ids_in_db(&core.db, root_id)
+}
+
+fn pending_video_ids_in_db(db: &Db, root_id: Option<i64>) -> Vec<i64> {
+    db
         .with(|conn| {
             let (sql, args): (&str, Vec<Value>) = match root_id {
                 Some(rid) => (
-                    "SELECT id FROM items WHERE kind = 'video' AND probe_state = 0 AND root_id = ?1 ORDER BY id LIMIT 5000",
+                    "SELECT id FROM items WHERE kind = 'video' AND probe_state = 0 AND root_id = ?1 ORDER BY id",
                     vec![rid.into()],
                 ),
                 None => (
-                    "SELECT id FROM items WHERE kind = 'video' AND probe_state = 0 ORDER BY id LIMIT 5000",
+                    "SELECT id FROM items WHERE kind = 'video' AND probe_state = 0 ORDER BY id",
                     vec![],
                 ),
             };
@@ -383,7 +386,6 @@ pub fn set_probe_result(
     duration_ms: Option<i64>,
     v_codec: Option<&str>,
     a_codec: Option<&str>,
-    direct_play: bool,
     taken_at: Option<i64>,
     ok: bool,
 ) {
@@ -391,21 +393,52 @@ pub fn set_probe_result(
     let _ = core.db.with(|conn| {
         conn.execute(
             "UPDATE items SET width = COALESCE(?1, width), height = COALESCE(?2, height), duration_ms = ?3,
-                    v_codec = ?4, a_codec = ?5, direct_play = ?6, taken_at = COALESCE(taken_at, ?7), probe_state = ?8
-             WHERE id = ?9",
+                    v_codec = ?4, a_codec = ?5, taken_at = COALESCE(taken_at, ?6), probe_state = ?7
+             WHERE id = ?8",
             params![
                 width,
                 height,
                 duration_ms,
                 v_codec,
                 a_codec,
-                direct_play as i64,
                 taken_at,
                 state,
                 id
             ],
         )
     });
+}
+
+pub fn retry_failed_probes(core: &Core, root_id: i64) -> Result<(), String> {
+    retry_failed_probes_in_db(&core.db, root_id)
+}
+
+fn retry_failed_probes_in_db(db: &Db, root_id: i64) -> Result<(), String> {
+    db
+        .with(|conn| {
+            conn.execute(
+                "UPDATE items SET probe_state = 0 WHERE root_id = ?1 AND kind = 'video' AND probe_state = 2",
+                [root_id],
+            )?;
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn unseen_rel_paths(
+    existing: &HashMap<String, (i64, i64)>,
+    seen: &HashSet<String>,
+    scan_complete: bool,
+) -> Vec<String> {
+    if !scan_complete {
+        return Vec::new();
+    }
+    existing
+        .keys()
+        .filter(|rel| !seen.contains(*rel))
+        .cloned()
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -499,8 +532,7 @@ fn flush_batch(core: &Core, root_id: i64, batch: &mut Vec<ScanRow>, added: &mut 
                     probe_state = CASE WHEN items.size != excluded.size OR items.mtime_ms != excluded.mtime_ms OR items.kind != excluded.kind THEN 0 ELSE items.probe_state END,
                     duration_ms = CASE WHEN items.size != excluded.size OR items.mtime_ms != excluded.mtime_ms THEN NULL ELSE items.duration_ms END,
                     v_codec = CASE WHEN items.size != excluded.size OR items.mtime_ms != excluded.mtime_ms THEN NULL ELSE items.v_codec END,
-                    a_codec = CASE WHEN items.size != excluded.size OR items.mtime_ms != excluded.mtime_ms THEN NULL ELSE items.a_codec END,
-                    direct_play = CASE WHEN items.size != excluded.size OR items.mtime_ms != excluded.mtime_ms THEN 0 ELSE items.direct_play END",
+                    a_codec = CASE WHEN items.size != excluded.size OR items.mtime_ms != excluded.mtime_ms THEN NULL ELSE items.a_codec END",
             )?;
             for row in batch.iter() {
                 let initial_state = if row.kind == "image" { 1 } else { 0 };
@@ -553,6 +585,7 @@ pub fn scan_root_blocking(core: &Arc<Core>, root_id: i64) {
     let mut batch: Vec<ScanRow> = Vec::new();
     let mut added: u64 = 0;
     let mut last_emit = Instant::now();
+    let mut scan_complete = true;
 
     let walker = WalkDir::new(&root.path)
         .max_depth((root.max_depth.max(1) as usize) + 1)
@@ -561,7 +594,10 @@ pub fn scan_root_blocking(core: &Arc<Core>, root_id: i64) {
         .filter_entry(|e| !should_skip(e));
 
     for entry in walker {
-        let Ok(entry) = entry else { continue };
+        let Ok(entry) = entry else {
+            scan_complete = false;
+            continue;
+        };
         if entry.depth() == 0 || !entry.file_type().is_file() {
             continue;
         }
@@ -581,7 +617,10 @@ pub fn scan_root_blocking(core: &Arc<Core>, root_id: i64) {
         if !kind_ok {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(meta) = entry.metadata() else {
+            scan_complete = false;
+            continue;
+        };
         let size = meta.len() as i64;
         let mtime = meta.modified().map(system_time_ms).unwrap_or(0);
         let rel = entry
@@ -629,11 +668,10 @@ pub fn scan_root_blocking(core: &Arc<Core>, root_id: i64) {
     }
     flush_batch(core, root_id, &mut batch, &mut added);
 
-    let removed: Vec<String> = existing
-        .keys()
-        .filter(|rel| !seen.contains(*rel))
-        .cloned()
-        .collect();
+    let removed = unseen_rel_paths(&existing, &seen, scan_complete);
+    if !scan_complete {
+        tracing::warn!(root_id, "scan incomplete, preserving unseen catalog entries");
+    }
     if !removed.is_empty() {
         let _ = core.db.with(|conn| {
             let tx = conn.unchecked_transaction()?;
@@ -658,4 +696,105 @@ pub fn scan_root_blocking(core: &Arc<Core>, root_id: i64) {
         scope,
         total: seen.len() as u64,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pending_video_ids_in_db, retry_failed_probes_in_db, unseen_rel_paths};
+    use crate::db::Db;
+    use rusqlite::params;
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
+    fn temp_db_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("lumolink-catalog-{name}-{}.sqlite", uuid::Uuid::new_v4()))
+    }
+
+    fn add_video_root(db: &Db) -> i64 {
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO roots(scope, path, name, color, max_depth, created_at) VALUES ('video', 'C:/videos', 'videos', '#fff', 5, 1)",
+                [],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn incomplete_scan_preserves_all_unseen_items() {
+        let existing = HashMap::from([
+            ("kept.jpg".to_string(), (10, 1)),
+            ("unreadable.jpg".to_string(), (20, 2)),
+        ]);
+        let seen = HashSet::from(["kept.jpg".to_string()]);
+
+        assert!(unseen_rel_paths(&existing, &seen, false).is_empty());
+    }
+
+    #[test]
+    fn complete_scan_removes_items_that_are_absent() {
+        let existing = HashMap::from([
+            ("kept.jpg".to_string(), (10, 1)),
+            ("deleted.jpg".to_string(), (20, 2)),
+        ]);
+        let seen = HashSet::from(["kept.jpg".to_string()]);
+
+        assert_eq!(
+            unseen_rel_paths(&existing, &seen, true),
+            vec!["deleted.jpg".to_string()]
+        );
+    }
+
+    #[test]
+    fn pending_video_query_returns_more_than_five_thousand_items() {
+        let path = temp_db_path("pending");
+        let db = Db::open(&path).unwrap();
+        let root_id = add_video_root(&db);
+        db.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO items(root_id, rel_path, kind, size, mtime_ms, probe_state) VALUES (?1, ?2, 'video', 1, 1, 0)",
+                )?;
+                for id in 0..5001 {
+                    stmt.execute(params![root_id, format!("{id}.mp4")])?;
+                }
+            }
+            tx.commit()
+        })
+        .unwrap();
+
+        assert_eq!(pending_video_ids_in_db(&db, Some(root_id)).len(), 5001);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn manual_probe_retry_resets_only_failed_videos() {
+        let path = temp_db_path("retry");
+        let db = Db::open(&path).unwrap();
+        let root_id = add_video_root(&db);
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO items(root_id, rel_path, kind, size, mtime_ms, probe_state) VALUES (?1, 'failed.mp4', 'video', 1, 1, 2), (?1, 'done.mp4', 'video', 1, 1, 1)",
+                [root_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        retry_failed_probes_in_db(&db, root_id).unwrap();
+        let states: Vec<i64> = db
+            .with(|conn| {
+                let mut stmt = conn.prepare("SELECT probe_state FROM items ORDER BY rel_path")?;
+                let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?.collect();
+                rows
+            })
+            .unwrap();
+        assert_eq!(states, vec![1, 0]);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
 }

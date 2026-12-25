@@ -54,7 +54,6 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             v_codec TEXT,
             a_codec TEXT,
             probe_state INTEGER NOT NULL DEFAULT 0,
-            direct_play INTEGER NOT NULL DEFAULT 0,
             UNIQUE(root_id, rel_path)
         );
 

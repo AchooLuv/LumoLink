@@ -221,11 +221,33 @@ fn resolve(core: &Core, url_path: &str) -> Result<Target, StatusCode> {
         rel.push(s);
     }
     let abs = m.path.join(&rel);
+    let resolved = resolve_confined(&m.path, &abs)?;
     Ok(Target::Entry {
         mount: m.clone(),
         rel: rel.to_string_lossy().to_string(),
-        abs,
+        abs: resolved,
     })
+}
+
+fn resolve_confined(root: &Path, abs: &Path) -> Result<PathBuf, StatusCode> {
+    let root = root.canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
+    let resolved = if abs.exists() {
+        abs.canonicalize().map_err(|_| StatusCode::NOT_FOUND)?
+    } else {
+        let parent = abs
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .ok_or(StatusCode::NOT_FOUND)?;
+        parent.join(abs.file_name().ok_or(StatusCode::FORBIDDEN)?)
+    };
+    if !resolved.starts_with(root) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(resolved)
+}
+
+fn destination_inside_source(src_real: &Path, dst_parent_real: &Path, dst_name: &std::ffi::OsStr) -> bool {
+    dst_parent_real.join(dst_name).starts_with(src_real)
 }
 
 fn href_for(mount: &Mount, rel: &str, is_dir: bool) -> String {
@@ -633,6 +655,20 @@ fn handle_move_copy(core: &Arc<Core>, url_path: &str, headers: &HeaderMap, is_mo
     if src_abs == dst_abs {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if src_meta.is_dir() {
+        let Ok(src_real) = src_abs.canonicalize() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let Some(dst_name) = dst_abs.file_name() else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        let Some(dst_parent) = dst_abs.parent().and_then(|p| p.canonicalize().ok()) else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        if destination_inside_source(&src_real, &dst_parent, dst_name) {
+            return (StatusCode::CONFLICT, "destination is inside source collection").into_response();
+        }
+    }
     if !dst_abs.parent().is_some_and(|p| p.is_dir()) {
         return StatusCode::CONFLICT.into_response();
     }
@@ -709,4 +745,49 @@ fn handle_lock() -> Response {
         .header("Lock-Token", format!("<{token}>"))
         .body(Body::from(xml))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{destination_inside_source, resolve_confined};
+    use axum::http::StatusCode;
+    use std::path::PathBuf;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("lumolink-dav-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn confined_resolution_accepts_inside_and_rejects_outside_paths() {
+        let base = test_dir("confine");
+        let root = base.join("share");
+        let outside = base.join("outside.txt");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&outside, b"outside").unwrap();
+        let inside = root.join("inside.txt");
+        std::fs::write(&inside, b"inside").unwrap();
+
+        assert!(resolve_confined(&root, &inside).is_ok());
+        assert_eq!(resolve_confined(&root, &outside), Err(StatusCode::FORBIDDEN));
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn directory_destination_inside_source_is_rejected() {
+        let source = PathBuf::from("C:/share/source");
+        let child_parent = source.join("nested");
+        assert!(destination_inside_source(
+            &source,
+            &child_parent,
+            std::ffi::OsStr::new("copy")
+        ));
+        assert!(!destination_inside_source(
+            &source,
+            PathBuf::from("C:/share").as_path(),
+            std::ffi::OsStr::new("sibling")
+        ));
+    }
 }

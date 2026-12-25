@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { thumbUrl, type Item } from "../api";
 import { useChunkedQuery } from "../composables/useChunkedQuery";
@@ -184,9 +184,18 @@ watch(hasMore, () => void maybeFill());
 function onResize() {
   const el = scrollEl.value;
   if (!el) return;
-  containerW.value = Math.max(200, el.clientWidth - PAD_X);
-  viewportH.value = el.clientHeight;
+  // KeepAlive 失活时节点脱离文档，尺寸会变成 0，忽略掉避免网格被压成单列
+  const w = el.clientWidth;
+  const h = el.clientHeight;
+  if (w <= 0 || h <= 0) return;
+  containerW.value = Math.max(200, w - PAD_X);
+  viewportH.value = h;
 }
+
+onActivated(() => {
+  onResize();
+  if (scrollEl.value) scrollTop.value = scrollEl.value.scrollTop;
+});
 
 onMounted(async () => {
   onResize();
@@ -267,6 +276,10 @@ async function onViewerIndex(idx: number) {
 
     <div class="content">
       <div ref="scrollEl" class="grid-scroll" @scroll.passive="onScroll">
+        <div v-if="!items.length && (loading || !loadedOnce)" class="sk-grid">
+          <div v-for="i in 18" :key="i" class="sk-card skeleton" />
+        </div>
+
         <div v-if="items.length" class="grid-canvas" :style="{ height: totalHeight + 'px' }">
           <div
             v-for="row in visibleRows"
@@ -307,6 +320,8 @@ async function onViewerIndex(idx: number) {
         </div>
         <div v-if="!hasMore && items.length" class="end-hint">共 {{ total }} 张图片</div>
       </div>
+
+      <div class="grid-fade" />
 
       <Transition name="scan">
         <div v-if="scanningRoot" class="scan-pill glass">
@@ -408,11 +423,30 @@ async function onViewerIndex(idx: number) {
 }
 .grid-scroll {
   position: absolute;
-  inset: 0;
+  inset: 0 4px 6px 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px 18px 30px;
+  padding: 20px 18px 42px;
   scrollbar-gutter: stable;
+}
+.sk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+.sk-card {
+  aspect-ratio: 1.45;
+  border-radius: 12px;
+}
+.grid-fade {
+  position: absolute;
+  left: 0;
+  right: 14px;
+  bottom: 6px;
+  height: 30px;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--bg-0), transparent);
 }
 .grid-canvas {
   position: relative;

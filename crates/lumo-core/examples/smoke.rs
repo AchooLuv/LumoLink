@@ -12,7 +12,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let photos_2024 = format!("{media}/Photos/2024");
     let videos = format!("{media}/Videos");
     let core = Core::init().await?;
-    println!("base={}", core.base_url());
+    println!("http port={} token={}", core.port(), core.token());
 
     let r1 = catalog::add_root(&core, "image", &photos, 5)?;
     println!("added image root {} {}", r1.name, r1.id);
@@ -114,13 +114,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("video total={}", vres.total);
     for it in &vres.items {
         println!(
-            "  video {} codec={:?} audio={:?} dur={:?} direct={} probe={} dims={:?}x{:?}",
-            it.name, it.v_codec, it.a_codec, it.duration_ms, it.direct_play, it.probe_state, it.width, it.height
+            "  video {} codec={:?} audio={:?} dur={:?} probe={} dims={:?}x{:?}",
+            it.name, it.v_codec, it.a_codec, it.duration_ms, it.probe_state, it.width, it.height
         );
     }
     let hevc = vres.items.iter().find(|i| i.name.contains("hevc")).unwrap();
     let vi = video::video_info(&core, hevc).await?;
-    println!("hevc info direct={} subs={}", vi.direct_play, vi.subtitles.len());
+    println!("hevc info container={} vcodec={} ext_subs={:?}", vi.container, vi.v_codec, video::external_subtitles(std::path::Path::new(&hevc.path)));
     let vthumb = media::thumb_bytes(&core, hevc.id, 480).await?;
     println!("video thumb bytes={} jpeg={}", vthumb.len(), vthumb[0] == 0xFF && vthumb[1] == 0xD8);
     let prev = video::preview_bytes(&core, hevc).await?;
@@ -128,24 +128,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mkv = vres.items.iter().find(|i| i.name == "演唱会.mkv").unwrap();
     let vi2 = video::video_info(&core, mkv).await?;
-    println!("mkv direct={} subs={:?}", vi2.direct_play, vi2.subtitles);
-    if let Some(t) = vi2.subtitles.iter().find(|t| t.source == "embedded") {
-        let vtt = video::subtitle_vtt(&core, mkv, &t.key).await?;
-        println!("emb vtt lines: {:?}", vtt.lines().take(5).collect::<Vec<_>>());
-    }
+    println!("mkv container={} vcodec={}", vi2.container, vi2.v_codec);
     let mp4 = vres.items.iter().find(|i| i.name == "海边航拍.mp4").unwrap();
     let vi3 = video::video_info(&core, mp4).await?;
-    println!("mp4 direct={} subs={:?}", vi3.direct_play, vi3.subtitles);
-    if let Some(t) = vi3.subtitles.first() {
-        let vtt = video::subtitle_vtt(&core, mp4, &t.key).await?;
-        println!("ext vtt lines: {:?}", vtt.lines().take(5).collect::<Vec<_>>());
-    }
-    let vert = vres.items.iter().find(|i| i.name == "竖屏短片.mp4").unwrap();
-    let vi4 = video::video_info(&core, vert).await?;
-    if let Some(t) = vi4.subtitles.first() {
-        let vtt = video::subtitle_vtt(&core, vert, &t.key).await?;
-        println!("gbk vtt: {:?}", vtt.lines().filter(|l| !l.is_empty()).take(4).collect::<Vec<_>>());
-    }
+    println!("mp4 container={} ext_subs={:?}", vi3.container, video::external_subtitles(std::path::Path::new(&mp4.path)));
 
     // Recipes (network)
     match recipe::list_recipes(&core, true).await {

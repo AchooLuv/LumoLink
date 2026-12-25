@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod player;
 
 use std::sync::atomic::Ordering;
 
@@ -97,6 +98,7 @@ fn main() {
                 }
             });
             app.manage(commands::CloseState::load(&core.db));
+            app.manage(player::PlayerState::default());
             app.manage(commands::AppState { core });
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
@@ -151,6 +153,7 @@ fn main() {
                     commands::CloseAction::Quit => {
                         api.prevent_close();
                         close.quitting.store(true, Ordering::SeqCst);
+                        player::shutdown(app);
                         app.exit(0);
                     }
                     commands::CloseAction::Ask => {
@@ -195,6 +198,10 @@ fn main() {
             commands::tray_action,
             commands::hide_tray_menu,
             commands::set_theme_icon,
+            player::player_open,
+            player::player_set_rect,
+            player::player_cmd,
+            player::player_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumoLink");

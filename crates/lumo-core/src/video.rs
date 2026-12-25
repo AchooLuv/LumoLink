@@ -1,31 +1,20 @@
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::http::{header, StatusCode};
-use axum::response::Response;
-use bytes::Bytes;
 use serde::Serialize;
-use serde_json::Value;
-use tokio::io::AsyncReadExt;
-use tokio_stream::wrappers::ReceiverStream;
+use serde_json::{json, Value};
 
 use crate::catalog::{self, file_ext_lower, Item};
 use crate::events::AppEvent;
 use crate::media;
 use crate::Core;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubtitleTrack {
-    pub key: String,
-    pub label: String,
-    pub lang: String,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Default)]
 pub struct ProbeData {
     pub width: Option<i64>,
     pub height: Option<i64>,
@@ -36,163 +25,276 @@ pub struct ProbeData {
     pub fps: Option<f64>,
     pub bitrate: Option<i64>,
     pub container: String,
-    pub format_long_name: String,
-    pub direct_play: bool,
-    pub subtitles: Vec<SubtitleTrack>,
-    pub video_index: Option<i64>,
-    pub audio_index: Option<i64>,
     pub taken_at: Option<i64>,
 }
 
-fn parse_rate(s: &str) -> Option<f64> {
-    if let Some((n, d)) = s.split_once('/') {
-        let n: f64 = n.parse().ok()?;
-        let d: f64 = d.parse().ok()?;
-        if d == 0.0 || n == 0.0 {
+/// 读取元数据时向 mpv 查询的属性（顺序与 `build_probe` 对应）
+pub const PROBE_PROPS: [&str; 9] = [
+    "duration",
+    "width",
+    "height",
+    "container-fps",
+    "video-params",
+    "track-list",
+    "file-format",
+    "file-size",
+    "metadata",
+];
+
+fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+}
+
+static PIPE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn probe_pipe_path() -> String {
+    let n = PIPE_SEQ.fetch_add(1, Ordering::SeqCst);
+    format!(r"\\.\pipe\lumolink-probe-{}-{}", std::process::id(), n)
+}
+
+fn connect_pipe(pipe: &str, timeout: Duration) -> Option<std::fs::File> {
+    let start = Instant::now();
+    loop {
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(pipe) {
+            return Some(f);
+        }
+        if start.elapsed() >= timeout {
             return None;
         }
-        Some(n / d)
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn wait_or_kill(child: &mut Child, wait: Duration) {
+    let start = Instant::now();
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        if start.elapsed() >= wait {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn pretty_container(fmt: &str) -> String {
+    let f = fmt.to_lowercase();
+    if f.contains("matroska") || f == "mkv" || f == "webm" {
+        "Matroska / WebM".into()
+    } else if f.contains("mp4") || f.contains("mov") {
+        "MP4 / MOV".into()
+    } else if f.contains("avi") {
+        "AVI".into()
+    } else if f.contains("mpegts") || f.contains("mpeg") {
+        "MPEG".into()
+    } else if f.contains("flv") {
+        "FLV".into()
     } else {
-        s.parse::<f64>().ok()
+        f.split(',').next().unwrap_or("").to_string()
     }
 }
 
-fn lang_display(code: &str) -> String {
-    match code.to_lowercase().as_str() {
-        "zh" | "zh-cn" | "zh-hans" | "chs" | "chi" | "zho" | "cn" => "中文".into(),
-        "zh-tw" | "zh-hant" | "cht" => "繁體中文".into(),
-        "en" | "eng" => "English".into(),
-        "ja" | "jpn" | "jp" => "日本語".into(),
-        "ko" | "kor" => "한국어".into(),
-        _ => code.to_string(),
-    }
-}
+/// 把 mpv 返回的属性值（`PROBE_PROPS` 顺序）整理成 `ProbeData`
+pub fn build_probe(got: &[Option<Value>]) -> Result<ProbeData, String> {
+    let get = |i: usize| got.get(i).and_then(|v| v.as_ref());
+    let duration_s = get(0).and_then(|v| v.as_f64());
+    let width = get(1).and_then(|v| v.as_i64());
+    let height = get(2).and_then(|v| v.as_i64());
+    let fps = get(3).and_then(|v| v.as_f64()).filter(|f| *f > 0.0);
+    // 硬解时 mpv 的 pixelformat 会报成硬件后端名（d3d11/cuda/…），不是真正的像素格式
+    let pix_fmt = get(4)
+        .and_then(|v| v.get("pixelformat"))
+        .and_then(|v| v.as_str())
+        .filter(|f| {
+            !matches!(
+                *f,
+                "d3d11" | "dxva2" | "cuda" | "nvdec" | "vaapi" | "vdpau" | "videotoolbox"
+                    | "mediacodec" | "vulkan" | "drm"
+            )
+        })
+        .map(String::from);
 
-fn compute_direct_play(
-    ext: &str,
-    format_name: &str,
-    v_codec: &str,
-    pix_fmt: &str,
-    a_codec: Option<&str>,
-) -> bool {
-    let is_mp4 = format_name.contains("mp4") || format_name.contains("mov");
-    let is_webm = ext == "webm";
-    if !is_mp4 && !is_webm {
-        return false;
-    }
-    let v_ok = match v_codec {
-        "h264" => matches!(pix_fmt, "yuv420p" | "yuvj420p"),
-        "vp8" | "vp9" | "av1" => pix_fmt == "yuv420p",
-        _ => false,
-    };
-    if !v_ok {
-        return false;
-    }
-    match a_codec {
-        None => true,
-        Some(a) if is_mp4 => matches!(a, "aac" | "mp3"),
-        Some(a) => matches!(a, "opus" | "vorbis"),
-    }
-}
-
-fn parse_probe(v: &Value, ext: &str) -> ProbeData {
-    let format = &v["format"];
-    let format_name = format["format_name"].as_str().unwrap_or("").to_string();
-    let format_long_name = format["format_long_name"].as_str().unwrap_or("").to_string();
-    let mut duration_s = format["duration"]
-        .as_str()
-        .and_then(|s| s.parse::<f64>().ok());
-    let mut bitrate = format["bit_rate"].as_str().and_then(|s| s.parse::<i64>().ok());
-    let taken_at = format["tags"]["creation_time"]
-        .as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.timestamp_millis());
-
-    let mut pd = ProbeData {
-        container: format_name.clone(),
-        format_long_name,
-        taken_at,
-        ..Default::default()
-    };
-
-    if let Some(streams) = v["streams"].as_array() {
-        for s in streams {
-            match s["codec_type"].as_str().unwrap_or("") {
-                "video" if pd.video_index.is_none() => {
-                    if s["disposition"]["attached_pic"].as_i64().unwrap_or(0) == 1 {
-                        continue;
-                    }
-                    pd.video_index = s["index"].as_i64();
-                    pd.width = s["width"].as_i64();
-                    pd.height = s["height"].as_i64();
-                    pd.v_codec = s["codec_name"].as_str().map(String::from);
-                    pd.pix_fmt = s["pix_fmt"].as_str().map(String::from);
-                    pd.fps = s["avg_frame_rate"]
-                        .as_str()
-                        .and_then(parse_rate)
-                        .or_else(|| s["r_frame_rate"].as_str().and_then(parse_rate));
-                    if duration_s.is_none() {
-                        duration_s = s["duration"].as_str().and_then(|x| x.parse::<f64>().ok());
-                    }
-                    if bitrate.is_none() {
-                        bitrate = s["bit_rate"].as_str().and_then(|x| x.parse::<i64>().ok());
-                    }
+    let mut v_codec: Option<String> = None;
+    let mut a_codec: Option<String> = None;
+    let mut has_video = false;
+    if let Some(list) = get(5).and_then(|v| v.as_array()) {
+        for t in list {
+            let kind = t.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            // 部分 MP4 / Matroska 会把封面图作为 video track 暴露出来，
+            // 不能把它当成真正的视频流。
+            if kind == "video"
+                && (t.get("image").and_then(|x| x.as_bool()) == Some(true)
+                    || t.get("albumart").and_then(|x| x.as_bool()) == Some(true))
+            {
+                continue;
+            }
+            let codec = t.get("codec").and_then(|x| x.as_str()).map(String::from);
+            match kind {
+                "video" if !has_video => {
+                    has_video = true;
+                    v_codec = codec;
                 }
-                "audio" if pd.audio_index.is_none() => {
-                    pd.audio_index = s["index"].as_i64();
-                    pd.a_codec = s["codec_name"].as_str().map(String::from);
-                }
-                "subtitle" => {
-                    let codec = s["codec_name"].as_str().unwrap_or("");
-                    if matches!(codec, "subrip" | "srt" | "ass" | "ssa" | "mov_text" | "webvtt" | "text") {
-                        let idx = s["index"].as_i64().unwrap_or(0);
-                        let lang = s["tags"]["language"].as_str().unwrap_or("").to_string();
-                        let title = s["tags"]["title"].as_str().unwrap_or("").to_string();
-                        let label = if !title.is_empty() {
-                            title
-                        } else if !lang.is_empty() {
-                            lang_display(&lang)
-                        } else {
-                            format!("内嵌字幕 {}", pd.subtitles.len() + 1)
-                        };
-                        pd.subtitles.push(SubtitleTrack {
-                            key: format!("emb:{idx}"),
-                            label,
-                            lang,
-                            source: "embedded".into(),
-                        });
-                    }
-                }
+                "audio" if a_codec.is_none() => a_codec = codec,
                 _ => {}
             }
         }
     }
-
-    pd.duration_ms = duration_s.map(|s| (s * 1000.0) as i64);
-    pd.bitrate = bitrate;
-    if let (Some(vc), Some(pf)) = (pd.v_codec.as_deref(), pd.pix_fmt.as_deref()) {
-        pd.direct_play = compute_direct_play(ext, &format_name, vc, pf, pd.a_codec.as_deref());
+    if !has_video {
+        return Err("未找到视频流".into());
     }
-    pd
+
+    let container = get(6)
+        .and_then(|v| v.as_str())
+        .map(pretty_container)
+        .unwrap_or_default();
+
+    let file_size = get(7).and_then(|v| v.as_u64());
+    let bitrate = match (file_size, duration_s) {
+        (Some(sz), Some(d)) if d > 0.0 => Some(((sz as f64 * 8.0) / d) as i64),
+        _ => None,
+    };
+    let taken_at = get(8)
+        .and_then(|v| v.get("creation_time"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp_millis());
+
+    Ok(ProbeData {
+        width,
+        height,
+        duration_ms: duration_s.map(|s| (s * 1000.0) as i64),
+        v_codec,
+        a_codec,
+        pix_fmt,
+        fps,
+        bitrate,
+        container,
+        taken_at,
+    })
 }
 
+fn run_probe(pipe: &str) -> Result<ProbeData, String> {
+    let mut conn = connect_pipe(pipe, Duration::from_secs(3))
+        .ok_or_else(|| "连接 mpv 控制通道失败".to_string())?;
+
+    // mpv 在连接建立后还要打开文件，属性只有在 file-loaded 之后才可读。
+    // 用独立线程按行读取 IPC 输出，主线程带超时等待事件/响应，避免卡死。
+    let reader_conn = conn.try_clone().map_err(|e| e.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader_conn);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let load_deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let left = load_deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("读取视频信息超时".into());
+        }
+        match rx.recv_timeout(left) {
+            Ok(v) => match v.get("event").and_then(|e| e.as_str()) {
+                Some("file-loaded") => break,
+                Some("end-file") => {
+                    let reason = v
+                        .get("reason")
+                        .and_then(|r| r.as_str())
+                        .unwrap_or("unknown");
+                    return Err(format!("无法打开视频文件（{reason}）"));
+                }
+                _ => {}
+            },
+            Err(_) => return Err("读取视频信息超时".into()),
+        }
+    }
+
+    for (i, p) in PROBE_PROPS.iter().enumerate() {
+        let line = json!({ "command": ["get_property", p], "request_id": i + 1 });
+        conn.write_all(format!("{line}\n").as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    let _ = conn.flush();
+
+    let mut got: Vec<Option<Value>> = vec![None; PROBE_PROPS.len()];
+    let mut remaining = PROBE_PROPS.len();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while remaining > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let Ok(v) = rx.recv_timeout(left) else { break };
+        let Some(rid) = v.get("request_id").and_then(|r| r.as_u64()) else {
+            continue;
+        };
+        let idx = (rid as usize).saturating_sub(1);
+        if idx < PROBE_PROPS.len() && got[idx].is_none() {
+            got[idx] = Some(if v.get("error").and_then(|e| e.as_str()) == Some("success") {
+                v.get("data").cloned().unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            });
+            remaining -= 1;
+        }
+    }
+    let _ = conn.write_all(b"{\"command\":[\"quit\"]}\n");
+    let _ = conn.flush();
+    if remaining > 0 {
+        return Err("读取视频信息超时".into());
+    }
+    build_probe(&got)
+}
+
+/// 用 mpv 的 JSON IPC 读取元数据（不真正播放：vo/ao 置空并暂停）
 pub fn probe_sync(core: &Core, path: &Path) -> Result<ProbeData, String> {
-    let exe = core.ffmpeg.ffprobe()?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
-        .arg(path)
-        .stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    let value: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    Ok(parse_probe(&value, &file_ext_lower(path)))
+    let exe = core.mpv.exe()?;
+    let pipe = probe_pipe_path();
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "--no-config",
+        "--no-terminal",
+        "--vo=null",
+        "--ao=null",
+        "--pause",
+        "--idle=no",
+        "--osd-level=0",
+        "--cursor-autohide=no",
+        "--input-default-bindings=no",
+        "--input-vo-keyboard=no",
+        "--sub-auto=no",
+        "--sid=no",
+    ])
+    .arg(format!("--input-ipc-server={pipe}"))
+    .arg("--")
+    .arg(path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    hide_console(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("启动 mpv 失败：{e}"))?;
+
+    let res = run_probe(&pipe);
+    wait_or_kill(&mut child, Duration::from_millis(500));
+    res
 }
 
 pub fn spawn_probe_workers(core: Arc<Core>, rx: tokio::sync::mpsc::UnboundedReceiver<i64>) {
@@ -224,14 +326,13 @@ pub fn spawn_probe_workers(core: Arc<Core>, rx: tokio::sync::mpsc::UnboundedRece
                             p.duration_ms,
                             p.v_codec.as_deref(),
                             p.a_codec.as_deref(),
-                            p.direct_play,
                             p.taken_at,
                             true,
                         );
                     }
                     Ok(Err(e)) => {
                         tracing::warn!("probe failed for {id}: {e}");
-                        catalog::set_probe_result(&core, id, None, None, None, None, None, false, None, false);
+                        catalog::set_probe_result(&core, id, None, None, None, None, None, None, false);
                     }
                     Err(e) => {
                         tracing::warn!("probe task failed for {id}: {e}");
@@ -241,14 +342,6 @@ pub fn spawn_probe_workers(core: Arc<Core>, rx: tokio::sync::mpsc::UnboundedRece
                 core.events.emit(AppEvent::VideoProbed { id });
             }
         });
-    }
-}
-
-fn ffmpeg_no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
     }
 }
 
@@ -271,39 +364,48 @@ pub async fn video_thumb_bytes(core: &Arc<Core>, item: &Item) -> Result<Vec<u8>,
             .duration_ms
             .map(|d| (d as f64 / 1000.0 * 0.1).min(1.0))
             .unwrap_or(1.0);
-        let res = (|| -> Result<(), String> {
-            let exe = core2.ffmpeg.ffmpeg()?;
-            let mut cmd = std::process::Command::new(exe);
-            cmd.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                &format!("{start:.2}"),
-                "-i",
-                &item2.path,
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=480:-2",
-                "-q:v",
-                "3",
-                "-y",
-                &dest.to_string_lossy(),
-            ]);
-            ffmpeg_no_window(&mut cmd);
+        let res = (|| -> Result<Vec<u8>, String> {
+            let exe = core2.mpv.exe()?;
+            // mpv 的编码模式输出单帧 PNG（480 宽），再在 Rust 侧转成 JPEG 缓存
+            let tmp_png = std::env::temp_dir().join(format!("lumolink-vthumb-{key}.png"));
+            let _ = std::fs::remove_file(&tmp_png);
+            let mut cmd = Command::new(exe);
+            cmd.arg("--no-config")
+                .arg("--no-terminal")
+                .arg(format!("--o={}", tmp_png.display()))
+                .args([
+                    "--of=image2",
+                    "--ofopts=update=1",
+                    "--frames=1",
+                    &format!("--start={start:.2}"),
+                    "--vf=scale=480:-2",
+                ])
+                .arg("--")
+                .arg(&item2.path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            hide_console(&mut cmd);
             let status = cmd.status().map_err(|e| e.to_string())?;
-            if !status.success() {
-                return Err("ffmpeg thumb failed".into());
+            let png = std::fs::read(&tmp_png).ok();
+            let _ = std::fs::remove_file(&tmp_png);
+            if !status.success() || png.is_none() {
+                return Err("mpv 截图失败".into());
             }
-            Ok(())
+            let img = image::load_from_memory(&png.unwrap())
+                .map_err(|e| e.to_string())?
+                .to_rgb8();
+            let jpeg = media::encode_jpeg(&img, 82);
+            let _ = std::fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")));
+            let _ = std::fs::write(&dest, &jpeg);
+            Ok(jpeg)
         })();
         match res {
-            Ok(()) => std::fs::read(&dest).unwrap_or_else(|_| media::placeholder_jpeg(480)),
+            Ok(bytes) => bytes,
             Err(e) => {
                 tracing::warn!("video thumb failed {}: {e}", item2.path);
                 let ph = media::placeholder_jpeg(480);
-                // Cache the placeholder so a failing video doesn't spawn ffmpeg on every request.
+                // Cache the placeholder so a failing video doesn't spawn mpv on every request.
                 let _ = std::fs::write(&dest, &ph);
                 ph
             }
@@ -328,125 +430,47 @@ pub async fn preview_bytes(core: &Arc<Core>, item: &Item) -> Result<Vec<u8>, Str
     let core2 = core.clone();
     let item2 = item.clone();
     tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
-        let start = item2
-            .duration_ms
-            .map(|d| (d as f64 / 1000.0 * 0.1).min(1.5))
-            .unwrap_or(1.0);
-        let exe = core2.ffmpeg.ffmpeg()?;
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            &format!("{start:.2}"),
-            "-i",
-            &item2.path,
-            "-t",
-            "4",
-            "-an",
-            "-vf",
-            "scale=-2:480",
-            "-c:v",
-            "libopenh264",
-            "-b:v",
-            "900k",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            "-y",
-            &dest.to_string_lossy(),
-        ]);
-        ffmpeg_no_window(&mut cmd);
+        let dur = item2.duration_ms.unwrap_or(0) as f64 / 1000.0;
+        let mut start = if dur > 0.0 {
+            (dur * 0.1).min(1.5)
+        } else {
+            1.0
+        };
+        if dur > 0.0 && start > dur * 0.5 {
+            start = (dur * 0.5).max(0.0);
+        }
+        let end = start + 4.0;
+        let exe = core2.mpv.exe()?;
+        let _ = std::fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")));
+        let mut cmd = Command::new(exe);
+        cmd.arg("--no-config")
+            .arg("--no-terminal")
+            .arg(format!("--o={}", dest.display()))
+            .args([
+                "--of=mp4",
+                "--ovc=libx264",
+                "--ovcopts=preset=veryfast,crf=30",
+                "--ofopts=movflags=+faststart",
+                "--no-audio",
+                &format!("--start={start:.2}"),
+                &format!("--end={end:.2}"),
+                "--vf=scale=-2:480,format=yuv420p",
+            ])
+            .arg("--")
+            .arg(&item2.path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut cmd);
         let status = cmd.status().map_err(|e| e.to_string())?;
         if !status.success() {
-            return Err("ffmpeg preview failed".into());
+            let _ = std::fs::remove_file(&dest);
+            return Err("mpv 预览生成失败".into());
         }
         std::fs::read(&dest).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// Live transcode stream: fragmented MP4 starting at `t` seconds.
-pub fn stream_response(core: &Arc<Core>, item: &Item, t: f64) -> Result<Response, String> {
-    let exe = core.ffmpeg.ffmpeg()?.clone();
-    let t = t.max(0.0);
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-ss",
-        &format!("{t:.3}"),
-        "-i",
-        &item.path,
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-c:v",
-        "libopenh264",
-        "-b:v",
-        "2500k",
-        "-maxrate",
-        "4000k",
-        "-bufsize",
-        "8000k",
-        "-pix_fmt",
-        "yuv420p",
-        "-g",
-        "48",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
-        "-ac",
-        "2",
-        "-movflags",
-        "frag_keyframe+empty_moov+default_base_moof",
-        "-f",
-        "mp4",
-        "pipe:1",
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let mut stdout = child.stdout.take().ok_or_else(|| "no stdout".to_string())?;
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(64);
-    tokio::spawn(async move {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e)).await;
-                    break;
-                }
-            }
-        }
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    });
-    let body = Body::from_stream(ReceiverStream::new(rx));
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "video/mp4")
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(body)
-        .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize, Debug)]
@@ -465,11 +489,10 @@ pub struct VideoInfo {
     pub a_codec: Option<String>,
     pub pix_fmt: Option<String>,
     pub container: String,
-    pub direct_play: bool,
-    pub subtitles: Vec<SubtitleTrack>,
 }
 
-fn external_subtitles(path: &Path) -> Vec<SubtitleTrack> {
+/// 同目录下与视频同名的外挂字幕文件（srt / ass / ssa / vtt），返回文件名并排序
+pub fn external_subtitles(path: &Path) -> Vec<String> {
     let Some(parent) = path.parent() else {
         return Vec::new();
     };
@@ -493,22 +516,13 @@ fn external_subtitles(path: &Path) -> Vec<SubtitleTrack> {
             continue;
         };
         let lower = file_stem.to_lowercase();
-        let (lang, label) = if lower == stem {
-            (String::new(), format!("外挂字幕 ({})", ext.to_uppercase()))
-        } else if let Some(rest) = lower.strip_prefix(&format!("{stem}.")) {
-            (rest.to_string(), format!("{} ({})", lang_display(rest), rest))
-        } else {
-            continue;
-        };
-        let file_name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        out.push(SubtitleTrack {
-            key: format!("ext:{file_name}"),
-            label,
-            lang,
-            source: "external".into(),
-        });
+        if lower == stem || lower.starts_with(&format!("{stem}.")) {
+            if let Some(name) = p.file_name() {
+                out.push(name.to_string_lossy().to_string());
+            }
+        }
     }
-    out.sort_by(|a, b| a.key.cmp(&b.key));
+    out.sort();
     out
 }
 
@@ -518,9 +532,6 @@ pub async fn video_info(core: &Arc<Core>, item: &Item) -> Result<VideoInfo, Stri
     let probe = tokio::task::spawn_blocking(move || probe_sync(&core2, &path))
         .await
         .map_err(|e| e.to_string())??;
-
-    let mut subtitles = external_subtitles(Path::new(&item.path));
-    subtitles.extend(probe.subtitles.iter().cloned());
 
     Ok(VideoInfo {
         id: item.id,
@@ -535,193 +546,6 @@ pub async fn video_info(core: &Arc<Core>, item: &Item) -> Result<VideoInfo, Stri
         v_codec: probe.v_codec.or_else(|| item.v_codec.clone()).unwrap_or_default(),
         a_codec: probe.a_codec.or_else(|| item.a_codec.clone()),
         pix_fmt: probe.pix_fmt,
-        container: if probe.format_long_name.is_empty() {
-            probe.container
-        } else {
-            probe.format_long_name
-        },
-        direct_play: probe.direct_play,
-        subtitles,
+        container: probe.container,
     })
-}
-
-fn srt_to_vtt(text: &str) -> String {
-    let mut out = String::from("WEBVTT\n\n");
-    for line in text.lines() {
-        if line.contains("-->") {
-            out.push_str(&line.replace(',', "."));
-        } else {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn ass_time_to_vtt(s: &str) -> String {
-    let parts: Vec<&str> = s.trim().split(':').collect();
-    if parts.len() != 3 {
-        return "00:00:00.000".into();
-    }
-    let h: u32 = parts[0].parse().unwrap_or(0);
-    let m: u32 = parts[1].parse().unwrap_or(0);
-    let (sec, frac) = match parts[2].split_once('.') {
-        Some((a, b)) => (a, b),
-        None => (parts[2], "0"),
-    };
-    let sec: u32 = sec.parse().unwrap_or(0);
-    let frac_digits: String = frac.chars().take(2).collect();
-    let frac_num: u32 = frac_digits.parse().unwrap_or(0);
-    let ms = if frac_digits.len() == 1 { frac_num * 100 } else { frac_num * 10 };
-    format!("{h:02}:{m:02}:{sec:02}.{ms:03}")
-}
-
-fn strip_ass_tags(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::new();
-    let mut in_tag = false;
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '{' {
-            in_tag = true;
-            i += 1;
-            continue;
-        }
-        if c == '}' && in_tag {
-            in_tag = false;
-            i += 1;
-            continue;
-        }
-        if in_tag {
-            i += 1;
-            continue;
-        }
-        if c == '\\' && i + 1 < chars.len() {
-            match chars[i + 1] {
-                'N' | 'n' => {
-                    out.push('\n');
-                    i += 2;
-                    continue;
-                }
-                'h' => {
-                    out.push(' ');
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        out.push(c);
-        i += 1;
-    }
-    out
-}
-
-fn ass_to_vtt(text: &str) -> String {
-    let mut out = String::from("WEBVTT\n\n");
-    let mut in_events = false;
-    let mut field_count = 10usize;
-    let (mut start_i, mut end_i, mut text_i) = (1usize, 2usize, 9usize);
-    for raw in text.lines() {
-        let line = raw.trim_end_matches('\r');
-        if line.starts_with('[') {
-            in_events = line.eq_ignore_ascii_case("[events]");
-            continue;
-        }
-        if !in_events {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("Format:") {
-            let fields: Vec<String> = rest.split(',').map(|s| s.trim().to_lowercase()).collect();
-            if !fields.is_empty() {
-                field_count = fields.len();
-                start_i = fields.iter().position(|f| f == "start").unwrap_or(1);
-                end_i = fields.iter().position(|f| f == "end").unwrap_or(2);
-                text_i = fields.iter().position(|f| f == "text").unwrap_or(fields.len() - 1);
-            }
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("Dialogue:") else {
-            continue;
-        };
-        let parts: Vec<&str> = rest.splitn(field_count.max(2), ',').collect();
-        if parts.len() <= start_i || parts.len() <= end_i || parts.len() <= text_i {
-            continue;
-        }
-        let start = ass_time_to_vtt(parts[start_i]);
-        let end = ass_time_to_vtt(parts[end_i]);
-        let clean = strip_ass_tags(parts[text_i]);
-        if clean.trim().is_empty() {
-            continue;
-        }
-        out.push_str(&format!("{start} --> {end}\n{clean}\n\n"));
-    }
-    out
-}
-
-pub async fn subtitle_vtt(core: &Arc<Core>, item: &Item, key: &str) -> Result<String, String> {
-    if let Some(file_name) = key.strip_prefix("ext:") {
-        if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
-            return Err("invalid subtitle key".into());
-        }
-        let path = Path::new(&item.path)
-            .parent()
-            .ok_or_else(|| "no parent".to_string())?
-            .join(file_name);
-        let bytes = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
-        let text = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(e) => {
-                let raw = e.into_bytes();
-                let (decoded, _, _) = encoding_rs::GBK.decode(&raw);
-                decoded.into_owned()
-            }
-        };
-        let text = text.trim_start_matches('\u{feff}').to_string();
-        let ext = file_ext_lower(&path);
-        return Ok(match ext.as_str() {
-            "vtt" => {
-                if text.trim_start().starts_with("WEBVTT") {
-                    text
-                } else {
-                    format!("WEBVTT\n\n{text}")
-                }
-            }
-            "srt" => srt_to_vtt(&text),
-            "ass" | "ssa" => ass_to_vtt(&text),
-            _ => return Err("unsupported subtitle".into()),
-        });
-    }
-    if let Some(idx) = key.strip_prefix("emb:") {
-        let idx: i64 = idx.parse().map_err(|_| "invalid subtitle index".to_string())?;
-        let core2 = core.clone();
-        let path = PathBuf::from(&item.path);
-        let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let exe = core2.ffmpeg.ffmpeg()?;
-            let mut cmd = std::process::Command::new(exe);
-            cmd.args([
-                "-v",
-                "error",
-                "-i",
-                &path.to_string_lossy(),
-                "-map",
-                &format!("0:{idx}"),
-                "-f",
-                "webvtt",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null());
-            ffmpeg_no_window(&mut cmd);
-            let out = cmd.output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err("subtitle extract failed".into());
-            }
-            Ok(String::from_utf8_lossy(&out.stdout).to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        return Ok(text);
-    }
-    Err("unknown subtitle key".into())
 }

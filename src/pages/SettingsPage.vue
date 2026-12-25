@@ -85,12 +85,11 @@ function pickDefaultDepth(v: string) {
   void changeDefaultDepth();
 }
 
-const ffmpegLabel = computed(() => {
-  if (!info.value?.ffmpeg) return "未找到（视频功能不可用）";
-  const raw = info.value.ffmpegVersion || "";
-  const token = raw.match(/ffmpeg version\s+(\S+)/i)?.[1] ?? "";
-  const short = token.match(/^[Nn]-\d+/)?.[0] ?? token.match(/^\d+(?:\.\d+)+/)?.[0] ?? "";
-  return short ? `已就绪 · ${short}` : "已就绪";
+const mpvLabel = computed(() => {
+  if (!info.value?.mpv) return "未找到（视频功能不可用）";
+  const raw = info.value.mpvVersion || "";
+  const token = raw.match(/mpv\s+(\S+)/i)?.[1] ?? "";
+  return token ? `已就绪 · ${token}` : "已就绪";
 });
 
 async function checkUpdate() {
@@ -447,8 +446,8 @@ async function doClearCache() {
             </span>
           </div>
           <div class="env-item">
-            <span class="k">FFmpeg</span>
-            <span class="v" :class="{ bad: info && !info.ffmpeg }">{{ ffmpegLabel }}</span>
+            <span class="k">mpv 播放器</span>
+            <span class="v" :class="{ bad: info && !info.mpv }">{{ mpvLabel }}</span>
           </div>
           <div class="env-item">
             <span class="k">数据目录</span>

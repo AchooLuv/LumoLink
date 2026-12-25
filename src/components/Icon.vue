@@ -42,7 +42,6 @@ const icons: Record<string, string> = {
   refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V9h-5.5"/>',
   star: '<path d="M12 3.2l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.1l-5.4 2.9 1-6.1L3.2 9.6l6.1-.9z"/>',
   check: '<path d="M20 6L9 17l-5-5"/>',
-  more: '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
   subtitles:
     '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 15h4M13 15h4M7 11h2M11 11h2M15 11h2"/>',
   speed: '<path d="M12 14l4.2-4.2"/><circle cx="12" cy="14" r="1.2" fill="currentColor" stroke="none"/><path d="M3.6 17.5a9 9 0 1 1 16.8 0"/>',

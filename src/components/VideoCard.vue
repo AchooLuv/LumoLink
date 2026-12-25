@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { formatDuration, mediaUrl, previewUrl, thumbUrl, type Item } from "../api";
+import { formatDuration, previewUrl, thumbUrl, type Item } from "../api";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ item: Item; activePreview: number | null }>();
@@ -15,9 +15,8 @@ const previewFailed = ref(false);
 const cardEl = ref<HTMLElement | null>(null);
 
 const previewing = computed(() => props.activePreview === props.item.id);
-const previewSrc = computed(() =>
-  props.item.directPlay ? mediaUrl(props.item) : previewUrl(props.item),
-);
+// 悬停预览统一走服务端生成的短预览片（H.264 MP4），不让 WebView 直接解原文件
+const previewSrc = computed(() => previewUrl(props.item));
 
 watch(previewing, (v) => {
   if (!v) {

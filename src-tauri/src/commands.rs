@@ -103,6 +103,7 @@ pub fn close_window(
     match a {
         CloseAction::Quit => {
             close.quitting.store(true, Ordering::SeqCst);
+            crate::player::shutdown(&app);
             app.exit(0);
         }
         _ => {
@@ -119,8 +120,8 @@ pub fn close_window(
 pub struct AppInfo {
     pub http_port: u16,
     pub http_token: String,
-    pub ffmpeg: bool,
-    pub ffmpeg_version: Option<String>,
+    pub mpv: bool,
+    pub mpv_version: Option<String>,
     pub data_dir: String,
     pub cache_dir: String,
     pub default_depth: i64,
@@ -133,8 +134,8 @@ pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
     Ok(AppInfo {
         http_port: core.port(),
         http_token: core.token(),
-        ffmpeg: core.ffmpeg.ffmpeg.is_some(),
-        ffmpeg_version: core.ffmpeg.ffmpeg_version(),
+        mpv: core.mpv.exe.is_some(),
+        mpv_version: core.mpv.version(),
         data_dir: core.paths.data_dir.to_string_lossy().to_string(),
         cache_dir: core.paths.cache_dir.to_string_lossy().to_string(),
         default_depth: accounts::get_setting(&core.db, "defaultDepth")
@@ -183,6 +184,7 @@ pub async fn rescan_root(state: State<'_, AppState>, id: i64) -> Result<(), Stri
     if catalog::get_root(&state.core, id).is_none() {
         return Err("文件夹不存在".into());
     }
+    catalog::retry_failed_probes(&state.core, id)?;
     state.core.trigger_scan(id);
     Ok(())
 }
@@ -381,6 +383,7 @@ pub fn tray_action(app: AppHandle, action: String) {
         }
         "quit" => {
             app.state::<CloseState>().quitting.store(true, Ordering::SeqCst);
+            crate::player::shutdown(&app);
             app.exit(0);
         }
         _ => {}

@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from "vue";
 import { api, type Item, type QueryParams, type Scope } from "../api";
+import { fetchLoadedPrefix } from "../queryPages";
 
 export function useChunkedQuery(
   scope: Scope,
@@ -65,19 +66,20 @@ export function useChunkedQuery(
       await loadFirst();
       return;
     }
-    const my = seq;
-    const limit = Math.min(Math.max(items.value.length, pageSize), 500);
+    const my = ++seq;
+    const loadedCount = items.value.length;
+    loading.value = true;
     try {
-      const res = await api.queryItems(params(0, limit));
+      const refreshed = await fetchLoadedPrefix(loadedCount, pageSize, (offset, limit) =>
+        api.queryItems(params(offset, limit)),
+      );
       if (my !== seq) return;
-      if (items.value.length <= 500) {
-        items.value = res.items;
-      } else {
-        items.value = res.items.concat(items.value.slice(res.items.length));
-      }
-      total.value = res.total;
+      items.value = refreshed.items;
+      total.value = refreshed.total;
     } catch (e) {
       console.error(e);
+    } finally {
+      if (my === seq) loading.value = false;
     }
   }
 

@@ -22,11 +22,8 @@ pub async fn start_local(core: Arc<Core>) -> anyhow::Result<HttpInfo> {
         .route("/m/{token}/thumb/{id}", get(h_thumb))
         .route("/m/{token}/proxy/{id}", get(h_proxy))
         .route("/m/{token}/render/{id}", get(h_render))
-        .route("/m/{token}/media/{id}", get(h_media).head(h_media))
-        .route("/m/{token}/stream/{id}", get(h_stream))
         .route("/m/{token}/preview/{id}", get(h_preview))
         .route("/m/{token}/recipe-cover/{id}", get(h_recipe_cover))
-        .route("/m/{token}/subtitle/{id}", get(h_subtitle))
         .layer(middleware::from_fn(add_cors))
         .with_state(core);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -36,11 +33,7 @@ pub async fn start_local(core: Arc<Core>) -> anyhow::Result<HttpInfo> {
             tracing::error!("local media server stopped: {e}");
         }
     });
-    Ok(HttpInfo {
-        port,
-        token: token.clone(),
-        base: format!("http://127.0.0.1:{port}/m/{token}"),
-    })
+    Ok(HttpInfo { port, token })
 }
 
 async fn add_cors(req: Request<Body>, next: Next) -> Response {
@@ -153,40 +146,6 @@ async fn h_recipe_cover(
     }
 }
 
-async fn h_media(
-    State(core): State<Arc<Core>>,
-    AxPath((token, id)): AxPath<(String, i64)>,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = check(&core, &token) {
-        return r;
-    }
-    let Some(item) = catalog::get_item(&core, id) else {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
-    };
-    let ctype = mime_guess::from_path(&item.path).first_or_octet_stream().to_string();
-    serve_file(Path::new(&item.path), &headers, &ctype, method == Method::HEAD).await
-}
-
-async fn h_stream(
-    State(core): State<Arc<Core>>,
-    AxPath((token, id)): AxPath<(String, i64)>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    if let Err(r) = check(&core, &token) {
-        return r;
-    }
-    let Some(item) = catalog::get_item(&core, id) else {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
-    };
-    let t = q.get("t").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-    match video::stream_response(&core, &item, t) {
-        Ok(res) => res,
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
-}
-
 async fn h_preview(
     State(core): State<Arc<Core>>,
     AxPath((token, id)): AxPath<(String, i64)>,
@@ -207,30 +166,6 @@ async fn h_preview(
             res
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
-}
-
-async fn h_subtitle(
-    State(core): State<Arc<Core>>,
-    AxPath((token, id)): AxPath<(String, i64)>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    if let Err(r) = check(&core, &token) {
-        return r;
-    }
-    let Some(item) = catalog::get_item(&core, id) else {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
-    };
-    let Some(key) = q.get("key") else {
-        return (StatusCode::BAD_REQUEST, "missing key").into_response();
-    };
-    match video::subtitle_vtt(&core, &item, key).await {
-        Ok(vtt) => {
-            let mut res = ([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response();
-            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            res
-        }
-        Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
     }
 }
 

@@ -3,7 +3,7 @@ pub mod catalog;
 pub mod dav;
 pub mod db;
 pub mod events;
-pub mod ffmpeg;
+pub mod mpv;
 pub mod media;
 pub mod paths;
 pub mod recipe;
@@ -16,21 +16,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::db::Db;
 use crate::events::EventBus;
-use crate::ffmpeg::Ffmpeg;
+use crate::mpv::Mpv;
 use crate::media::ThumbService;
 use crate::paths::AppPaths;
 
 pub struct HttpInfo {
     pub port: u16,
     pub token: String,
-    pub base: String,
 }
 
 pub struct Core {
     pub paths: AppPaths,
     pub db: Db,
     pub events: EventBus,
-    pub ffmpeg: Ffmpeg,
+    pub mpv: Mpv,
     pub thumbs: ThumbService,
     pub http: OnceLock<HttpInfo>,
     pub probe_tx: tokio::sync::mpsc::UnboundedSender<i64>,
@@ -43,13 +42,13 @@ impl Core {
     pub async fn init() -> anyhow::Result<Arc<Core>> {
         let paths = AppPaths::resolve();
         let db = Db::open(&paths.db_file())?;
-        let ffmpeg = Ffmpeg::discover(&paths.data_dir);
+        let mpv = Mpv::discover(&paths.data_dir);
         let (probe_tx, probe_rx) = tokio::sync::mpsc::unbounded_channel();
         let core = Arc::new(Core {
             paths,
             db,
             events: EventBus::new(),
-            ffmpeg,
+            mpv,
             thumbs: ThumbService::new(),
             http: OnceLock::new(),
             probe_tx,
@@ -78,10 +77,6 @@ impl Core {
         });
 
         Ok(core)
-    }
-
-    pub fn base_url(&self) -> String {
-        self.http.get().map(|h| h.base.clone()).unwrap_or_default()
     }
 
     pub fn port(&self) -> u16 {
