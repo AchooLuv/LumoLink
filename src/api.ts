@@ -192,6 +192,8 @@ export const api = {
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
   getCloseAction: () => invoke<CloseAction>("get_close_action"),
   setCloseAction: (action: CloseAction) => invoke<CloseAction>("set_close_action", { action }),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   closeWindow: (action: CloseAction, remember: boolean) =>
     invoke<void>("close_window", { action, remember }),
 };

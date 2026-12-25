@@ -161,7 +161,7 @@ onMounted(() => void refresh());
       <header class="pg-head">
         <div>
           <h1>共享</h1>
-          <p>WebDAV · 同一 Wi-Fi 下的手机、平板、电视与电脑可直接访问你的图片和视频</p>
+          <p>WebDAV · 同一 Wi-Fi 下可直接访问图片与视频</p>
         </div>
       </header>
 
@@ -178,9 +178,9 @@ onMounted(() => void refresh());
               </span>
             </div>
             <p v-if="status.running">
-              正在监听端口 <b class="num">{{ status.port }}</b>，同一局域网内的设备可通过下方地址访问全部已配置的根目录。
+              正在监听端口 <b class="num">{{ status.port }}</b>，局域网设备可通过下方地址访问。
             </p>
-            <p v-else>开启后，其它设备可通过 WebDAV 客户端浏览、播放与下载图库和视频库中的文件。</p>
+            <p v-else>开启后，其它设备可用 WebDAV 客户端浏览与下载。</p>
           </div>
           <button class="switch" :class="{ on: status.running }" :disabled="busy" @click="toggle" />
         </div>
@@ -195,7 +195,7 @@ onMounted(() => void refresh());
                 </button>
               </div>
               <div v-if="!status.urls.length" class="url-empty">
-                未检测到局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或网线。
+                未检测到局域网地址，请检查网络连接。
               </div>
               <div class="port-row">
                 <span class="lbl">端口</span>
@@ -208,7 +208,7 @@ onMounted(() => void refresh());
                 >
                   重启并应用
                 </button>
-                <span v-else class="hint">修改端口后需重启服务</span>
+                <span v-else class="hint">修改端口需重启服务</span>
               </div>
             </div>
             <div class="qr-box">
@@ -222,7 +222,7 @@ onMounted(() => void refresh());
           <div class="port-row">
             <span class="lbl">端口</span>
             <input v-model.number="portInput" class="input num" type="number" min="1024" max="65535" />
-            <span class="hint">默认 5180，开启后显示访问地址与二维码</span>
+            <span class="hint">默认 5180，开启后显示地址与二维码</span>
           </div>
         </div>
       </section>
@@ -232,7 +232,7 @@ onMounted(() => void refresh());
           <header class="card-head">
             <div>
               <h3>访问账号</h3>
-              <p>连接 WebDAV 时使用 Basic 认证；密码以 Argon2 哈希保存在本机。</p>
+              <p>Basic 认证，密码以 Argon2 哈希保存在本机。</p>
             </div>
             <button class="btn btn-primary btn-sm" @click="openAdd">
               <Icon name="plus" :size="14" /> 添加账号
@@ -242,7 +242,7 @@ onMounted(() => void refresh());
           <div v-if="loading" class="card-empty"><span class="spinner" /></div>
           <div v-else-if="!accounts.length" class="card-empty">
             <div class="empty-ic"><Icon name="user" :size="22" /></div>
-            <p>还没有账号。添加一个只读账号，手机上的播放器就能直接连接了。</p>
+            <p>还没有账号，添加一个即可开始连接。</p>
           </div>
           <div v-else class="acc-list">
             <div v-for="a in accounts" :key="a.id" class="acc-row" :class="{ disabled: !a.enabled }">
@@ -264,29 +264,29 @@ onMounted(() => void refresh());
           <header class="card-head">
             <div>
               <h3>使用说明</h3>
-              <p>几条值得先知道的事。</p>
+              <p>连接方式与注意事项</p>
             </div>
           </header>
           <ul class="tips">
             <li>
               <span class="tip-ic"><Icon name="folder" :size="15" /></span>
-              <div><b>目录结构</b>每个根目录以文件夹名挂载在根路径下，保持真实磁盘层级，不生成缩略图。</div>
+              <div><b>目录结构</b>根目录按文件夹名挂载，保持磁盘层级，不生成缩略图。</div>
             </li>
             <li>
               <span class="tip-ic"><Icon name="monitor" :size="15" /></span>
-              <div><b>手机 / 电视</b>Infuse、VLC、nPlayer、ES 文件浏览器等添加「WebDAV」服务器并填写地址即可。</div>
+              <div><b>手机 / 电视</b>Infuse、VLC、nPlayer 等添加 WebDAV 服务器即可。</div>
             </li>
             <li>
               <span class="tip-ic"><Icon name="lock" :size="15" /></span>
-              <div><b>只读 / 读写</b>只读账号仅可浏览、播放、下载；读写账号可上传、新建文件夹、重命名与删除。</div>
+              <div><b>只读 / 读写</b>只读仅可浏览、播放与下载；读写可上传、重命名与删除。</div>
             </li>
             <li>
               <span class="tip-ic"><Icon name="info" :size="15" /></span>
-              <div><b>Windows 资源管理器</b>默认禁止明文 HTTP 的 Basic 认证，需先开启 <code>BasicAuthLevel</code>；其它客户端不受影响。</div>
+              <div><b>Windows 资源管理器</b>需先开启 <code>BasicAuthLevel</code> 才支持明文 HTTP，其它客户端不受影响。</div>
             </li>
             <li>
               <span class="tip-ic"><Icon name="wifi" :size="15" /></span>
-              <div><b>仅限可信局域网</b>当前版本使用明文 HTTP，请只在家庭 / 可信 Wi-Fi 下开启，首次开启会触发防火墙授权提示。</div>
+              <div><b>仅限可信局域网</b>当前为明文 HTTP，请仅在可信局域网开启；首次开启会弹防火墙授权。</div>
             </li>
           </ul>
         </section>

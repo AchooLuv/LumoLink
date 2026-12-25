@@ -61,7 +61,15 @@ impl Ffmpeg {
 
     pub fn ffmpeg_version(&self) -> Option<String> {
         let exe = self.ffmpeg.as_ref()?;
-        let out = Command::new(exe).arg("-version").output().ok()?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("-version");
+        // GUI 进程启动控制台程序（ffmpeg.exe）时会弹出黑色控制台窗口，必须隐藏
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let out = cmd.output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         text.lines()
             .next()

@@ -192,10 +192,10 @@ pub async fn list_recipes(core: &Arc<Core>, refresh: bool) -> Result<Vec<Recipe>
 
 pub async fn ensure_params(core: &Arc<Core>, recipe_id: &str) -> Result<HashMap<String, String>, String> {
     let Some(mut catalog) = load_cached(core) else {
-        return Err("配方目录尚未加载".into());
+        return Err("滤镜目录尚未加载".into());
     };
     let Some(recipe) = catalog.iter().find(|r| r.id == recipe_id) else {
-        return Err("配方不存在".into());
+        return Err("滤镜不存在".into());
     };
     if recipe.params_loaded {
         return Ok(recipe.params.clone());
@@ -208,7 +208,7 @@ pub async fn ensure_params(core: &Arc<Core>, recipe_id: &str) -> Result<HashMap<
         .header("Origin", ORIGIN)
         .send()
         .await
-        .map_err(|e| format!("请求配方参数失败：{e}"))?;
+        .map_err(|e| format!("请求滤镜参数失败：{e}"))?;
     if !resp.status().is_success() {
         return Err(format!("云创服务返回 {}", resp.status()));
     }

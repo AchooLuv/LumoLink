@@ -76,10 +76,16 @@ watch([rootIds, sort, search], async () => {
 
 watch(
   () => roots.value.map((r) => r.id).join(","),
-  () => {
+  (next, prev) => {
     if (rootFilter.value !== "all" && !roots.value.some((r) => r.id === rootFilter.value)) {
+      // 当前筛选的文件夹已删除：切回「全部」，由 rootIds 监听触发重新加载
       rootFilter.value = "all";
+      return;
     }
+    // 页面被 KeepAlive 缓存，文件夹在设置页被删除后需主动重新查询
+    const before = (prev || "").split(",").filter(Boolean);
+    const now = next.split(",").filter(Boolean);
+    if (before.some((id) => !now.includes(id))) void loadFirst();
   },
 );
 
@@ -284,7 +290,7 @@ async function onViewerIndex(idx: number) {
             v-if="!roots.length"
             icon="image"
             title="还没有图片文件夹"
-            desc="添加一个或多个文件夹，流光会把它们合并成一个流畅的图库；子目录最多递归 5 层，可在设置中调整。"
+            desc="添加文件夹后自动扫描生成图库。"
             action-label="添加图片文件夹"
             @action="pickFolder"
           />
@@ -292,7 +298,7 @@ async function onViewerIndex(idx: number) {
             v-else
             icon="search"
             title="没有找到图片"
-            desc="当前筛选或搜索条件下没有匹配的图片，换个关键词或根目录试试。"
+            desc="换个关键词或根目录试试。"
           />
         </div>
 

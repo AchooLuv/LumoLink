@@ -29,6 +29,30 @@ const info = computed(() => library.info);
 const updateInfo = ref<UpdateInfo | null>(null);
 const updateBusy = ref(false);
 const closeAction = ref<CloseAction>("ask");
+const autostart = ref(false);
+const autostartBusy = ref(false);
+
+async function loadAutostart() {
+  try {
+    autostart.value = await api.getAutostart();
+  } catch {
+    /* ignore */
+  }
+}
+
+async function toggleAutostart() {
+  if (autostartBusy.value) return;
+  autostartBusy.value = true;
+  const next = !autostart.value;
+  try {
+    autostart.value = await api.setAutostart(next);
+    toast(next ? "已开启开机自启" : "已关闭开机自启", "success");
+  } catch (e) {
+    toast(String(e), "error");
+  } finally {
+    autostartBusy.value = false;
+  }
+}
 
 async function loadCloseAction() {
   try {
@@ -62,7 +86,7 @@ function pickDefaultDepth(v: string) {
 }
 
 const ffmpegLabel = computed(() => {
-  if (!info.value?.ffmpeg) return "未找到（视频封面、预览与转码不可用）";
+  if (!info.value?.ffmpeg) return "未找到（视频功能不可用）";
   const raw = info.value.ffmpegVersion || "";
   const token = raw.match(/ffmpeg version\s+(\S+)/i)?.[1] ?? "";
   const short = token.match(/^[Nn]-\d+/)?.[0] ?? token.match(/^\d+(?:\.\d+)+/)?.[0] ?? "";
@@ -89,8 +113,8 @@ function openRelease() {
 }
 
 const sections: { scope: Scope; title: string; icon: string; desc: string }[] = [
-  { scope: "image", title: "图片库", icon: "image", desc: "只扫描图片格式，含 RAW（NEF / CR2 / ARW 等）" },
-  { scope: "video", title: "视频库", icon: "film", desc: "只扫描视频格式，支持封面、悬停预览与播放器" },
+  { scope: "image", title: "图片库", icon: "image", desc: "仅扫描图片，含 RAW（NEF / CR2 / ARW 等）" },
+  { scope: "video", title: "视频库", icon: "film", desc: "仅扫描视频，支持封面与预览播放" },
 ];
 
 async function refreshCache() {
@@ -126,6 +150,7 @@ onMounted(async () => {
   await library.refreshRoots();
   void refreshCache();
   void loadCloseAction();
+  void loadAutostart();
   window.addEventListener("focus", onWindowFocus);
 });
 
@@ -133,9 +158,13 @@ onUnmounted(() => window.removeEventListener("focus", onWindowFocus));
 
 function onWindowFocus() {
   void loadCloseAction();
+  void loadAutostart();
 }
 
-onActivated(() => void loadCloseAction());
+onActivated(() => {
+  void loadCloseAction();
+  void loadAutostart();
+});
 
 async function pickFolder(scope: Scope) {
   const dir = await open({
@@ -156,7 +185,7 @@ async function changeDepth(root: Root, depth: number) {
   if (depth === root.maxDepth) return;
   try {
     await library.updateDepth(root.id, depth);
-    toast(`「${root.name}」递归深度已设为 ${depth} 层，正在重新扫描`, "success");
+    toast(`「${root.name}」深度已设为 ${depth} 层，重新扫描中`, "success");
   } catch (e) {
     toast(String(e), "error");
   }
@@ -189,7 +218,7 @@ async function confirmRemove() {
 async function changeDefaultDepth() {
   try {
     library.defaultDepth = await api.setDefaultDepth(defaultDepth.value);
-    toast(`新文件夹默认递归 ${library.defaultDepth} 层`, "success");
+    toast(`新文件夹默认深度 ${library.defaultDepth} 层`, "success");
   } catch (e) {
     toast(String(e), "error");
   }
@@ -216,7 +245,7 @@ async function doClearCache() {
     <div class="wrap">
       <header class="pg-head">
         <h1>设置</h1>
-        <p>管理媒体文件夹、扫描规则、缓存与运行环境</p>
+        <p>管理媒体库、缓存与运行设置</p>
       </header>
 
       <div class="lib-grid">
@@ -236,7 +265,7 @@ async function doClearCache() {
 
           <div v-if="!library.roots(sec.scope).length" class="empty">
             <Icon name="folder" :size="22" />
-            <span>还没有配置{{ sec.title }}文件夹</span>
+            <span>还没有{{ sec.title }}文件夹</span>
           </div>
           <div v-else class="root-list">
             <div v-for="r in library.roots(sec.scope)" :key="r.id" class="root-item">
@@ -279,14 +308,14 @@ async function doClearCache() {
               <div class="head-ic"><Icon name="folder" :size="18" /></div>
               <div>
                 <h3>扫描规则</h3>
-                <p>仅对之后新添加的文件夹生效</p>
+                <p>仅对新添加的文件夹生效</p>
               </div>
             </div>
           </header>
           <div class="setting-row">
             <div>
               <div class="row-title">默认递归深度</div>
-              <div class="row-sub">根目录为第 0 层，最多向下扫描 {{ defaultDepth }} 层子目录。</div>
+              <div class="row-sub">根目录为第 0 层，最多向下 {{ defaultDepth }} 层。</div>
             </div>
             <SortSelect
               :model-value="String(defaultDepth)"
@@ -298,7 +327,7 @@ async function doClearCache() {
           <div class="setting-row">
             <div>
               <div class="row-title">自动跳过</div>
-              <div class="row-sub">自动跳过隐藏/系统文件、回收站、.git、node_modules 等目录。</div>
+              <div class="row-sub">跳过隐藏/系统文件及 .git、node_modules 等目录。</div>
             </div>
           </div>
         </section>
@@ -309,7 +338,7 @@ async function doClearCache() {
               <div class="head-ic"><Icon name="hard-drive" :size="18" /></div>
               <div>
                 <h3>缓存</h3>
-                <p>缩略图、详情代理图、视频封面与悬停预览片段</p>
+                <p>缩略图、代理图、视频封面与预览片段</p>
               </div>
             </div>
             <button class="btn btn-sm btn-danger" :disabled="cacheBusy || cacheBytes === 0" @click="clearConfirm = true">
@@ -340,29 +369,57 @@ async function doClearCache() {
         </section>
       </div>
 
-      <section class="card">
-        <header class="card-head">
-          <div class="head-left">
-            <div class="head-ic"><Icon name="monitor" :size="18" /></div>
-            <div>
-              <h3>窗口</h3>
-              <p>点击关闭按钮时的行为</p>
+      <div class="two-col">
+        <section class="card">
+          <header class="card-head">
+            <div class="head-left">
+              <div class="head-ic"><Icon name="monitor" :size="18" /></div>
+              <div>
+                <h3>窗口</h3>
+                <p>点击关闭按钮时的行为</p>
+              </div>
             </div>
+          </header>
+          <div class="setting-row">
+            <div>
+              <div class="row-title">关闭主窗口时</div>
+              <div class="row-sub">最小化到托盘后可从托盘图标重新打开。</div>
+            </div>
+            <SortSelect
+              :model-value="closeAction"
+              :options="closeOptions"
+              icon=""
+              @update:model-value="pickCloseAction"
+            />
           </div>
-        </header>
-        <div class="setting-row">
-          <div>
-            <div class="row-title">关闭主窗口时</div>
-            <div class="row-sub">最小化到托盘后可从托盘图标重新打开；直接退出会结束程序。</div>
+        </section>
+
+        <section class="card">
+          <header class="card-head">
+            <div class="head-left">
+              <div class="head-ic"><Icon name="power" :size="18" /></div>
+              <div>
+                <h3>启动</h3>
+                <p>开机后的运行方式</p>
+              </div>
+            </div>
+          </header>
+          <div class="setting-row">
+            <div>
+              <div class="row-title">开机自启</div>
+              <div class="row-sub">登录 Windows 后自动在托盘后台运行，不弹出主窗口。</div>
+            </div>
+            <button
+              class="switch"
+              :class="{ on: autostart }"
+              :disabled="autostartBusy"
+              role="switch"
+              :aria-checked="autostart"
+              @click="toggleAutostart"
+            />
           </div>
-          <SortSelect
-            :model-value="closeAction"
-            :options="closeOptions"
-            icon=""
-            @update:model-value="pickCloseAction"
-          />
-        </div>
-      </section>
+        </section>
+      </div>
 
       <section class="card">
         <header class="card-head">
@@ -370,7 +427,7 @@ async function doClearCache() {
             <div class="head-ic"><Icon name="info" :size="18" /></div>
             <div>
               <h3>运行环境</h3>
-              <p>流光 LumoLink · 本地图片与视频库</p>
+              <p>版本、依赖与数据目录</p>
             </div>
           </div>
         </header>
@@ -410,8 +467,8 @@ async function doClearCache() {
 
     <Modal v-if="removeTarget" title="移除文件夹" :width="420" @close="removeTarget = null">
       <p class="confirm-text">
-        从{{ removeTarget.scope === "image" ? "图片库" : "视频库" }}移除 <b>{{ removeTarget.name }}</b> 吗？<br />
-        只移除索引与缓存记录，<b>不会删除磁盘上的任何文件</b>。
+        从{{ removeTarget.scope === "image" ? "图片库" : "视频库" }}移除 <b>{{ removeTarget.name }}</b>？<br />
+        仅删除索引与缓存记录，<b>不会删除磁盘文件</b>。
       </p>
       <template #footer>
         <button class="btn" @click="removeTarget = null">取消</button>
@@ -421,7 +478,7 @@ async function doClearCache() {
 
     <Modal v-if="clearConfirm" title="清空缓存" :width="400" @close="clearConfirm = false">
       <p class="confirm-text">
-        将删除全部缩略图、代理图、视频封面、预览片段与云创目录缓存（{{ formatBytes(cacheBytes) }}）。之后浏览时会按需重新生成，不会影响原始文件。
+        删除全部缓存（{{ formatBytes(cacheBytes) }}）？之后浏览时会按需重新生成，不影响原始文件。
       </p>
       <template #footer>
         <button class="btn" @click="clearConfirm = false">取消</button>
@@ -624,6 +681,9 @@ async function doClearCache() {
 .setting-row:first-of-type {
   border-top: none;
   padding-top: 2px;
+}
+.setting-row:last-child {
+  padding-bottom: 2px;
 }
 .row-title {
   font-size: 13px;

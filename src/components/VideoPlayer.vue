@@ -491,7 +491,7 @@ onBeforeUnmount(() => {
       <div class="p-title">
         <span class="name">{{ current.name }}</span>
         <span class="sub">
-          {{ current.rootName }} · {{ current.relPath }}
+          {{ current.rootName }}
         </span>
       </div>
       <div class="p-badges">
@@ -663,7 +663,7 @@ onBeforeUnmount(() => {
                 <span>{{ t.label }}</span>
                 <Icon v-if="subKey === t.key" name="check" :size="14" />
               </button>
-              <div v-if="!info?.subtitles.length" class="pop-empty">未找到同名字幕或内嵌文本字幕</div>
+              <div v-if="!info?.subtitles.length" class="pop-empty">未找到字幕</div>
               <template v-if="subKey">
                 <div class="pop-title delay-title">字幕延迟</div>
                 <div class="delay-row">

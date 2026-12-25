@@ -73,7 +73,7 @@
 │ catalog  根目录校验 · 扫描(流式/可取消) · SQLite 索引 · 查询分页           │
 │ media    图片探测/EXIF · 缩略图 · 代理图 · 滤镜渲染(CPU) · 导出            │
 │ video    ffprobe 探测 · 封面 · 悬停片段 · 直通判定 · 实时转码流 · 字幕     │
-│ recipe   尼康云创目录抓取/缓存 · 配方解析 · LUT/色调/锐化                 │
+│ recipe   尼康云创目录抓取/缓存 · 滤镜解析 · LUT/色调/锐化                 │
 │ server   本地媒体 HTTP(缩略图/代理/渲染/播放/转码/字幕) + WebDAV          │
 │ store    设置 · 账号 · 缓存目录与容量管理                                 │
 └──────────────────────────────────────────────────────────────────────────┘
@@ -189,7 +189,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 - 布局：全屏浮层；背景是当前图的模糊放大 + 深色遮罩；中间图片；左右切换按钮 + 键盘 ←/→ + 滚轮翻页（节流）；底部居中显示 `序号 / 总数` 与文件名。
 - 右侧滑出面板，两个页签：
   - **信息**：文件名、路径、根目录、格式、尺寸、文件大小、拍摄时间；相机、镜头、焦距、光圈、快门、ISO、曝光补偿、色彩空间；GPS（有则显示经纬度，可复制）。
-  - **滤镜**：云创配方网格（封面 + 名称 + 作者），搜索、收藏置顶、点击即时套用；强度滑杆（0–100%，与原图混合）；「按住看原图」对比按钮；「另存为 JPEG」（默认不覆盖原图，可切换）。
+  - **滤镜**：云创滤镜网格（封面 + 名称 + 作者），搜索、收藏置顶、点击即时套用；强度滑杆（0–100%，与原图混合）；「按住看原图」对比按钮；「另存为 JPEG」（默认不覆盖原图，可切换）。
 - 相邻图预加载代理图；切换动画 220ms 滑入 + 淡入；有滤镜时切换后自动重新渲染。
 - 取色器入口在底部工具条，开启后鼠标变为吸管 + 跟随放大镜。
 
@@ -200,7 +200,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 ### 8.1 数据来源（非官方接口，参考 NikonLink）
 
 - 目录列表：`POST https://api.user.cwp.imagingcloud.nikon.com.cn/bff/recipe/release`，body `{ownerUserId:"nikon", bookId:"01HXDNNTHY1AZ6RVMMXSXY3BTK", sortType:0, lang_code:"zhCn", country:"CN"}`；字段 `id / name / picture_controll_name / public_date / img.url`。
-- 配方参数：`GET https://api.user.ir.imagingcloud.nikon.com.cn/publicrecipe/{id}/?sortType=0&isPagenation=false` → `pictureControl` 对象（`saturation / contrast / highlight / shadow / whiteLevel / blackLevel / brightness / clarity / sharpening / middleRangeSharp / hue / baseName` 等；`"-"` 与 `gamma` 视为不调整）。
+- 滤镜参数：`GET https://api.user.ir.imagingcloud.nikon.com.cn/publicrecipe/{id}/?sortType=0&isPagenation=false` → `pictureControl` 对象（`saturation / contrast / highlight / shadow / whiteLevel / blackLevel / brightness / clarity / sharpening / middleRangeSharp / hue / baseName` 等；`"-"` 与 `gamma` 视为不调整）。
 - 封面图按 id 缓存到本地。目录 24h 后台刷新一次，手动可刷新；**接口失败时用本地缓存**，无缓存则空状态 + 重试，不影响其它功能。
 
 ### 8.2 渲染算法（与 NikonLink 的 `RecipeFilter` 保持一致）
@@ -214,7 +214,7 @@ recipe/catalog.json  covers/ # 云创目录与封面
 - **只在 Rust 侧实现一份**（`rayon` 并行 + 查表），预览与导出完全一致，不存在前后端两套算法漂移。
 - 预览走 `/render/{id}?recipe=…&strength=…&v=…`：≤1600px 代理图，单次约 15–30ms（含 JPEG 编码），点击切换与滑杆节流后依然跟手；内存缓存最近若干张渲染结果。
 - 导出：原图全分辨率渲染（45MP 约 0.3–0.8s，后台线程），JPEG q92，保留原 EXIF；默认「另存为」，不覆盖原图。
-- 这是对官方配方的**近似模拟**（Nikon 未公开真实 3D LUT），观感与 NikonLink 一致。
+- 这是对官方滤镜的**近似模拟**（Nikon 未公开真实 3D LUT），观感与 NikonLink 一致。
 
 ---
 

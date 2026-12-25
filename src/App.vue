@@ -39,7 +39,7 @@ onMounted(async () => {
     library.info = info;
     library.defaultDepth = info.defaultDepth;
     await library.refreshRoots();
-    if (!info.ffmpeg) toast("未找到 FFmpeg，视频封面、预览与转码将不可用", "error");
+    if (!info.ffmpeg) toast("未找到 FFmpeg，视频功能不可用", "error");
   } catch (e) {
     toast("初始化失败：" + String(e), "error");
   }
@@ -83,11 +83,11 @@ onUnmounted(() => unlistenClose?.());
     <Toasts />
 
     <Modal v-if="closePrompt" title="关闭流光" :width="430" @close="closePrompt = false">
-      <p class="close-text">关闭主窗口时，要最小化到系统托盘继续在后台运行，还是直接退出程序？</p>
+      <p class="close-text">关闭主窗口时，最小化到托盘后台运行，还是直接退出？</p>
       <div class="close-remember">
         <div>
           <div class="lbl-main">记住我的选择</div>
-          <div class="lbl-sub">之后可在「设置 → 窗口」中修改</div>
+          <div class="lbl-sub">可在「设置 → 窗口」中修改</div>
         </div>
         <button class="switch" :class="{ on: rememberClose }" @click="rememberClose = !rememberClose" />
       </div>

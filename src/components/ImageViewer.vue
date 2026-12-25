@@ -377,7 +377,7 @@ async function selectRecipe(r: Recipe | null) {
     activeRecipeId.value = r.id;
     nonce.value++;
   } catch (e) {
-    toast("配方参数获取失败：" + String(e), "error");
+    toast("滤镜参数获取失败：" + String(e), "error");
   }
 }
 
@@ -488,7 +488,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="item" ref="overlayEl" class="viewer">
+  <div v-if="item" ref="overlayEl" class="viewer" :class="{ 'panel-open': !!panel }">
     <div class="backdrop" :style="{ backgroundImage: `url(${thumb})` }" />
     <div class="backdrop-veil" />
 
@@ -498,7 +498,7 @@ onBeforeUnmount(() => {
       </button>
       <div class="v-title">
         <span class="name">{{ item.name }}</span>
-        <span class="sub">{{ item.rootName }} · {{ item.relPath }}</span>
+        <span class="sub">{{ item.rootName }}</span>
       </div>
       <div class="v-actions">
         <button class="icon-btn" :class="{ active: pickerOn }" @click="togglePicker">
@@ -597,7 +597,7 @@ onBeforeUnmount(() => {
             </section>
             <section v-else class="group">
               <h4>拍摄与器材</h4>
-              <p class="muted">这张图片没有可读取的 EXIF 信息。</p>
+              <p class="muted">没有可读取的 EXIF 信息。</p>
             </section>
             <section v-if="detail.extraRows.length" class="group">
               <h4>其它</h4>
@@ -617,7 +617,7 @@ onBeforeUnmount(() => {
           <div class="filter-head">
             <div class="search-box">
               <Icon name="search" :size="14" />
-              <input v-model="recipeQuery" placeholder="搜索配方 / 作者 / 相机…" spellcheck="false" />
+              <input v-model="recipeQuery" placeholder="搜索滤镜/作者" spellcheck="false" />
               <button v-if="recipeQuery" class="clear" @click="recipeQuery = ''">
                 <Icon name="x" :size="11" />
               </button>
@@ -631,10 +631,10 @@ onBeforeUnmount(() => {
           <div class="recipe-scroll">
             <div v-if="recipeStore.loading && !recipeStore.list.length" class="panel-loading">
               <span class="spinner" />
-              <span>正在获取尼康云创配方…</span>
+              <span>正在获取尼康云创滤镜…</span>
             </div>
             <div v-else-if="recipeStore.error && !recipeStore.list.length" class="panel-loading col">
-              <span class="muted">配方目录加载失败：{{ recipeStore.error }}</span>
+              <span class="muted">滤镜目录加载失败：{{ recipeStore.error }}</span>
               <button class="btn btn-sm" @click="recipeStore.load(true)">重试</button>
             </div>
             <div v-else class="recipe-grid">
@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
                   <span class="check" v-if="activeRecipeId === r.id"><Icon name="check" :size="12" /></span>
                 </div>
                 <div class="r-name">{{ r.displayName }}</div>
-                <div class="r-sub">{{ r.author }} · {{ r.camera || r.date }}</div>
+                <div class="r-sub">{{ r.author }}</div>
                 <button
                   class="fav"
                   :class="{ on: recipeStore.favorites.includes(r.id) }"
@@ -696,7 +696,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </template>
-            <div v-else class="foot-hint">选择任意配方即可实时预览，按住对比原图。</div>
+            <div v-else class="foot-hint">选择滤镜即可预览，按住对比原图。</div>
           </div>
         </div>
       </aside>
@@ -863,6 +863,7 @@ onBeforeUnmount(() => {
   transition:
     opacity var(--dur-2) var(--ease),
     background var(--dur-2) var(--ease),
+    right 320ms var(--ease),
     transform var(--dur-2) var(--ease);
 }
 .nav:hover {
@@ -881,6 +882,10 @@ onBeforeUnmount(() => {
 }
 .nav.next {
   right: 20px;
+}
+/* 右侧面板展开时，把「下一张」让到面板左侧 */
+.viewer.panel-open .nav.next {
+  right: 420px;
 }
 .v-bottom {
   position: absolute;

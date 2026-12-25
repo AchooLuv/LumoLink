@@ -75,10 +75,16 @@ watch([rootIds, sort, search], async () => {
 
 watch(
   () => roots.value.map((r) => r.id).join(","),
-  () => {
+  (next, prev) => {
     if (rootFilter.value !== "all" && !roots.value.some((r) => r.id === rootFilter.value)) {
+      // 当前筛选的文件夹已删除：切回「全部」，由 rootIds 监听触发重新加载
       rootFilter.value = "all";
+      return;
     }
+    // 页面被 KeepAlive 缓存，文件夹在设置页被删除后需主动重新查询
+    const before = (prev || "").split(",").filter(Boolean);
+    const now = next.split(",").filter(Boolean);
+    if (before.some((id) => !now.includes(id))) void loadFirst();
   },
 );
 
@@ -261,7 +267,7 @@ function openPlayer(rect: DOMRect, item: Item) {
             v-if="!roots.length"
             icon="film"
             title="还没有视频文件夹"
-            desc="添加一个或多个文件夹，流光会生成封面、支持悬停预览，点击即可在播放器中查看并自动匹配字幕。"
+            desc="添加文件夹后自动生成封面与预览。"
             action-label="添加视频文件夹"
             @action="pickFolder"
           />
@@ -269,7 +275,7 @@ function openPlayer(rect: DOMRect, item: Item) {
             v-else
             icon="search"
             title="没有找到视频"
-            desc="当前筛选或搜索条件下没有匹配的视频。"
+            desc="换个关键词或根目录试试。"
           />
         </div>
 

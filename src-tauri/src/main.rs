@@ -70,7 +70,18 @@ fn show_tray_menu(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
         .setup(|app| {
+            // 开机自启时带 --hidden 启动：只驻留托盘，不显示主窗口
+            if !std::env::args().any(|a| a == "--hidden") {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
             let core = tauri::async_runtime::block_on(Core::init())?;
             let handle = app.handle().clone();
             let mut rx = core.events.subscribe();
@@ -178,6 +189,8 @@ fn main() {
             commands::open_in_explorer,
             commands::get_close_action,
             commands::set_close_action,
+            commands::get_autostart,
+            commands::set_autostart,
             commands::close_window,
             commands::tray_action,
             commands::hide_tray_menu,
