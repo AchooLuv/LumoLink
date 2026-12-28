@@ -1,87 +1,64 @@
+![流光 LumoLink · 在 Windows 和 Android 上浏览同一套照片和视频](docs/posters/hero.webp)
+
 <div align="center">
-  <img src="public/logo-dark.png" width="88" alt="LumoLink" />
-  <h1>流光 LumoLink</h1>
-  <p>Windows 本地图片 / 视频管理与局域网共享工具</p>
-  <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.82%2B-000000?logo=rust&logoColor=white" alt="Rust" /></a>
-    <a href="https://tauri.app/"><img src="https://img.shields.io/badge/Tauri-2.13-24C8DB?logo=tauri&logoColor=white" alt="Tauri" /></a>
-    <a href="https://vuejs.org/"><img src="https://img.shields.io/badge/Vue-3.5-42b883?logo=vuedotjs&logoColor=white" alt="Vue" /></a>
-    <a href="https://vitejs.dev/"><img src="https://img.shields.io/badge/Vite-6.4-646cff?logo=vite&logoColor=white" alt="Vite" /></a>
-    <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.7-3178c6?logo=typescript&logoColor=white" alt="TypeScript" /></a>
-    <a href="https://pinia.vuejs.org/"><img src="https://img.shields.io/badge/Pinia-3.0-ffd859?logo=pinia&logoColor=black" alt="Pinia" /></a>
-    <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/SQLite-3-003B57?logo=sqlite&logoColor=white" alt="SQLite" /></a>
-    <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows11&logoColor=white" alt="Windows 10 / 11" /></a>
-  </p>
+  <a href="https://github.com/AchooLuv/LumoLink/releases/latest"><img src="https://img.shields.io/github/v/release/AchooLuv/LumoLink?label=Release&amp;color=8267de" alt="最新版本" /></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20%C2%B7%20x64-0078D6" alt="Windows 10 / 11 x64" />
+  <img src="https://img.shields.io/badge/Android-10%2B%20%C2%B7%20arm64-23876e" alt="Android 10 及以上 arm64" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-556577" alt="MIT 许可证" /></a>
+  <p><strong><a href="https://github.com/AchooLuv/LumoLink/releases/latest">下载安装包</a></strong> · <a href="#快速开始">快速开始</a> · <a href="https://github.com/AchooLuv/LumoLink/releases">版本记录</a></p>
 </div>
 
-![图片库](docs/screenshots/images-dark.jpg)
+**流光 LumoLink** 在 Windows 上管理本地照片和视频。开启局域网共享后，Android 手机就能浏览电脑里的文件夹、下载原图或播放视频，无需先把整个媒体库复制到手机。
 
-## 功能
+## 图片管理
 
-### 图片库
+![图片库按文件夹筛选照片，以瀑布流排列，点击照片后显示大图](docs/posters/photos.webp)
 
-- 多文件夹合并浏览，递归深度可设，按文件夹筛选
-- 瀑布流网格，行高无级缩放，滚动按需加载
-- 搜索与排序：最近修改 / 拍摄时间 / 文件名 / 文件大小
-- 图片详情：尺寸、大小、格式、路径，以及 EXIF 拍摄与器材信息
-- 取色器：悬停放大镜取色，显示 HEX / RGB / HSL，点击复制色值
-- 尼康云创滤镜：在线滤镜目录、实时预览、强度调节、按住对比、另存为 JPEG
+- 合并浏览多个文件夹，分别设置递归深度。滚动时按需加载，拖动滑块调整缩略图大小。
+- 按文件名搜索，按最近修改时间、拍摄时间、文件名或大小排序。
+- 打开图片详情，查看尺寸、格式、路径和文件大小。有 EXIF 数据时还能查看拍摄参数和器材信息。
 
-| 云创滤镜 | 取色器 |
-| --- | --- |
-| ![云创滤镜](docs/screenshots/filter-dark.jpg) | ![取色器](docs/screenshots/picker-dark.jpg) |
+## 滤镜与取色
 
-### 视频库
+![在湖面放大取色，右侧显示尼康云创滤镜目录和取色结果](docs/posters/creative.webp)
 
-- 封面与悬停预览
-- 内置播放器（mpv 原生解码，支持硬件加速）：播放列表、媒体信息、倍速、字幕（外挂 SRT / ASS / VTT 与内嵌文本轨）、音量、全屏
-- 搜索与排序：最近修改 / 拍摄时间 / 文件名 / 文件大小
+- 在尼康云创在线目录中选择滤镜，实时调节强度，按住对比原图，再另存为 JPEG。
+- 用放大镜定位像素，查看 HEX、RGB 和 HSL 色值，点击画面即可复制。
 
-| 视频列表 | 内置播放器 |
-| --- | --- |
-| ![视频列表](docs/screenshots/videos-dark.jpg) | ![内置播放器](docs/screenshots/player-dark.jpg) |
+## 视频播放
 
-### WebDAV 共享
+![视频库的封面与时长，以及 Windows 播放器的进度条、字幕控件和播放列表](docs/posters/video.webp)
 
-- 同一 Wi-Fi 下的手机、平板、电脑、电视可直接访问图片和视频
-- 多个访问账号，支持只读 / 读写权限；Basic Auth + Argon2id 密码哈希
-- 每个根目录按文件夹名挂载到根路径下，保持真实磁盘层级
-- 显示访问地址与二维码，支持 Windows 资源管理器、Infuse、VLC、nPlayer、ES 文件浏览器等客户端
+- 悬停在封面上预览片段。视频库支持和图片库相同的搜索与排序方式。
+- Windows 播放器使用 mpv 原生解码，支持硬件加速、倍速、全屏、播放列表和媒体信息。
+- 支持内嵌文本字幕和外挂 SRT、ASS、VTT 字幕，可调整字幕延迟。
 
-![WebDAV 共享](docs/screenshots/share-dark.jpg)
+## 局域网共享
 
-### 界面与主题
+![Windows 共享页显示 WebDAV 示例地址、二维码和只读及读写账号](docs/posters/share.webp)
 
-- 暗色 / 浅色双主题，标题栏 Logo、任务栏与托盘图标随主题切换
-- 无边框自定义标题栏与主题化托盘菜单
-- 关闭主窗口可询问、最小化到托盘或直接退出
+- 共享目录保留电脑上的文件夹层级。除流光 Android 端外，也可用 Infuse、VLC、nPlayer 等 WebDAV 客户端访问。
+- 为不同设备或家庭成员分配账号。只读账号可浏览、播放和下载，读写账号还能上传、重命名和删除文件。
+- 服务使用 HTTP Basic 认证，密码以 Argon2id 哈希保存在电脑上。**HTTP 传输未加密，请仅在可信局域网内开启共享。**
 
-![浅色主题](docs/screenshots/images-light.jpg)
+## Android 客户端
 
-## 开发
+![Android 双列图库、图片详情、同文件夹视频列表和系统画中画小窗](docs/posters/android.webp)
 
-前置：Rust、Node.js 20+、WebView2 Runtime。
+- 按文件夹筛选图片和视频，左右滑动翻图，查看详情或下载原图。使用读写账号删除照片时，电脑上的原文件也会删除。
+- 全屏方向随视频画幅切换，全屏时也能选择同文件夹内的其他视频。
+- 在支持画中画的设备上，点播放器右上角的小窗按钮，即可边看视频边使用其他应用。
 
-```bash
-npm install
-npm run tauri dev    # 开发
-npm run tauri build  # 构建普通 NSIS 安装包，不执行代码签名
-```
+## 界面与主题
 
-发布版需将 mpv 运行时（`mpv.exe`）放入 `src-tauri/bin/`，不纳入 Git；元数据探测、视频缩略图与悬停预览片段均由 mpv 完成，无需额外的 ffmpeg / ffprobe。
+![同一组照片在 Windows 浅色与深色主题下的对比](docs/posters/themes.webp)
 
-### Windows x64 自签名打包
+Windows 端可在侧栏切换深浅主题，标题栏、任务栏和托盘图标随之变化。支持开机自启，关闭窗口时可选择询问、最小化到托盘或直接退出。
 
-首次使用且没有 LumoLink 代码签名证书时，运行 `npm run sign:cert`。已有证书可直接使用。
+## 快速开始
 
-```powershell
-npm run tauri:build:signed
-```
+1. [下载安装包](https://github.com/AchooLuv/LumoLink/releases/latest)，在 Windows 的「设置」里添加媒体文件夹。
+2. 要用手机访问，在电脑的「共享」页创建账号并开启 WebDAV。
+3. 让 Android 手机和电脑连接同一局域网，在手机上扫共享页的二维码，输入账号和密码。
 
-脚本用 Windows PowerShell 签署主程序，再由 NSIS 打包，最后签署安装器。整个过程无需安装 `signtool.exe`。默认输出为 `target/release/bundle/nsis/LumoLink_<版本>_x64-setup.exe`。
-
-单独运行 `npm run sign` 只能签署磁盘上已有的文件，无法更新安装包内的主程序。其他电脑默认不信任本机自签名证书，安装时仍可能提示未知发布者。
-
-## 许可证
-
-[MIT](LICENSE)
+[开发与构建](docs/BUILD.md) · [MIT 许可证](LICENSE) · [海报素材来源](docs/posters/credits.md)
