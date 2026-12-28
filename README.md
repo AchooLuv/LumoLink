@@ -1,14 +1,26 @@
-![流光 LumoLink · 在 Windows 和 Android 上浏览同一套照片和视频](docs/posters/hero.webp)
+![流光 LumoLink · 电脑相册随身看，Windows 与 Android 双向传文件](docs/posters/hero.webp)
 
 <div align="center">
   <a href="https://github.com/AchooLuv/LumoLink/releases/latest"><img src="https://img.shields.io/github/v/release/AchooLuv/LumoLink?label=Release&amp;color=8267de" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20%C2%B7%20x64-0078D6" alt="Windows 10 / 11 x64" />
   <img src="https://img.shields.io/badge/Android-10%2B%20%C2%B7%20arm64-23876e" alt="Android 10 及以上 arm64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-556577" alt="MIT 许可证" /></a>
-  <p><strong><a href="https://github.com/AchooLuv/LumoLink/releases/latest">下载安装包</a></strong> · <a href="#快速开始">快速开始</a> · <a href="https://github.com/AchooLuv/LumoLink/releases">版本记录</a></p>
+  <p><strong><a href="https://github.com/AchooLuv/LumoLink/releases/latest">下载安装包</a></strong> · <a href="#文件互传">文件互传</a> · <a href="#快速开始">快速开始</a> · <a href="https://github.com/AchooLuv/LumoLink/releases">版本记录</a></p>
 </div>
 
-**流光 LumoLink** 在 Windows 上管理本地照片和视频。开启局域网共享后，Android 手机就能浏览电脑里的文件夹、下载原图或播放视频，无需先把整个媒体库复制到手机。
+用 **流光 LumoLink** 在 Windows 上管理本地照片和视频。开启局域网共享后，就能用 Android 手机浏览电脑相册、下载原图、播放视频，还能在两端互传文件、文字和链接。
+
+## 文件互传
+
+![Windows 右键发送到手机，Android 从系统分享发送，电脑端显示等待送达和已送达的记录](docs/posters/transfer.webp)
+
+Android 登录新版 Windows 的 WebDAV 后会自动建立互传连接，可在「设置 → 文件互传」查看。若电脑端只支持手动配对，在 Windows 的「文件互传」生成配对码，再用 Android 扫码或输入。
+
+- **Windows → Android**：在互传页发送文件或剪贴板文本，也可以在资源管理器右键文件，选择「发送到 → 设备名」。Windows 11 可能需要先点「显示更多选项」。手机离线时会排队，连上后自动接收。
+- **Android → Windows**：在互传页选文件或发送剪贴板，也可以从其他应用的系统分享菜单选择「流光」。两端默认存到各自的「下载/LumoLink」，Windows 可更改目录。同名文件会保留两份，收到的文字可手动复制。
+- 接收方保存后，两端会显示完成记录并发送系统通知。Android 可开启「后台接收」并允许通知，锁屏或切到其他应用后仍可收件。系统省电策略或强行停止应用可能中断接收。
+
+互传复用 WebDAV 端口，请在可信局域网内使用。文件不限扩展名，每批最多 1,000 个，文件夹可先压缩。文字和链接最多 1 MiB。
 
 ## 图片管理
 
@@ -48,16 +60,6 @@
 - 按文件夹筛选图片和视频，左右滑动翻图，查看详情或下载原图。使用读写账号删除照片时，电脑上的原文件也会删除。
 - 全屏方向随视频画幅切换，全屏时也能选择同文件夹内的其他视频。
 - 在支持画中画的设备上，点播放器右上角的小窗按钮，即可边看视频边使用其他应用。
-
-## 文件互传
-
-Android 登录新版 Windows 的 WebDAV 后会自动建立互传连接，可在「设置 → 文件互传」查看。若电脑端只支持手动配对，在 Windows 的「文件互传」生成配对码，再用 Android 扫码或输入。
-
-- **Windows → Android**：在互传页发送文件或剪贴板文本，也可以在资源管理器右键文件，选择「发送到 → 设备名」。Windows 11 可能需要先点「显示更多选项」。手机离线时会排队，连上后自动接收。
-- **Android → Windows**：在互传页选文件或发送剪贴板，也可以从其他应用的系统分享菜单选择「流光」。两端默认存到各自的「下载/LumoLink」，Windows 可更改目录。同名文件会保留两份，收到的文字可手动复制。
-- 接收方保存后，两端会显示完成记录并发送系统通知。Android 可开启「后台接收」并允许通知，锁屏或切到其他应用后仍可收件。系统省电策略或强行停止应用可能中断接收。
-
-互传复用 WebDAV 端口，请在可信局域网内使用。文件不限扩展名，每批最多 1,000 个，文件夹可先压缩。文字和链接最多 1 MiB。
 
 ## 界面与主题
 
