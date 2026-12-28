@@ -162,10 +162,9 @@ export const api = {
   recipeParams: (id: string) => invoke<Record<string, string>>("get_recipe_params", { id }),
   exportRecipeImage: (id: number, recipeId: string, strength: number, dest: string) =>
     invoke<void>("export_recipe_image", { id, recipeId, strength, dest }),
-  videoInfo: (id: number) => invoke<VideoInfo>("get_video_info", { id }),
   videoPlaylist: (params: QueryParams) => invoke<Item[]>("get_video_playlist", { params }),
-  playerOpen: (id: number, rect: { x: number; y: number; w: number; h: number }) =>
-    invoke<void>("player_open", { id, ...rect }),
+  playerOpen: (id: number, rect: { x: number; y: number; w: number; h: number }, playback: { volume: number; muted: boolean; speed: number }) =>
+    invoke<void>("player_open", { id, ...rect, playback }),
   playerSetRect: (rect: { x: number; y: number; w: number; h: number }) => invoke<void>("player_set_rect", rect),
   playerCmd: (cmd: unknown[]) => invoke<void>("player_cmd", { cmd }),
   playerClose: () => invoke<void>("player_close"),

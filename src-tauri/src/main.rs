@@ -2,6 +2,7 @@
 
 mod commands;
 mod player;
+mod transfer;
 
 use std::sync::atomic::Ordering;
 
@@ -70,6 +71,12 @@ fn show_tray_menu(app: &tauri::AppHandle, cursor: tauri::PhysicalPosition<f64>) 
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !transfer::handle_args(app, args) {
+                show_main(app);
+            }
+        }))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -77,7 +84,7 @@ fn main() {
         ))
         .setup(|app| {
             // 开机自启时带 --hidden 启动：只驻留托盘，不显示主窗口
-            if !std::env::args().any(|a| a == "--hidden") {
+            if !std::env::args().any(|a| a == "--hidden" || a == "--send-to") {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.show();
                     let _ = win.set_focus();
@@ -86,10 +93,31 @@ fn main() {
             let core = tauri::async_runtime::block_on(Core::init())?;
             let handle = app.handle().clone();
             let mut rx = core.events.subscribe();
+            let event_core = core.clone();
+            transfer::launch_service(&core);
             tauri::async_runtime::spawn(async move {
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
+                            use lumo_core::events::AppEvent;
+                            match &ev {
+                                AppEvent::TransferDevicePaired { id, name } => {
+                                    if let Err(e) = transfer::create_shortcut(&event_core, id, name) {
+                                        transfer::notify(&handle, "流光 · 设备已配对", &format!("无法添加发送到菜单：{e}"));
+                                    }
+                                }
+                                AppEvent::TransferDeviceUnpaired { id } => {
+                                    if let Err(e) = transfer::remove_shortcut(&event_core, id) {
+                                        eprintln!("Unable to remove Send To shortcut: {e}");
+                                    }
+                                }
+                                AppEvent::TransferCompleted { name, count, incoming } => {
+                                    let title = if *incoming { "流光 · 接收完成" } else { "流光 · 发送完成" };
+                                    let body = if *count == 1 { name.clone() } else { format!("{count} 项已保存") };
+                                    transfer::notify(&handle, title, &body);
+                                }
+                                _ => {}
+                            }
                             let _ = handle.emit("app-event", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -127,6 +155,7 @@ fn main() {
                 tray = tray.icon(icon);
             }
             app.manage(tray.build(app)?);
+            transfer::handle_args(app.handle(), std::env::args());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -176,7 +205,6 @@ fn main() {
             commands::list_recipes,
             commands::get_recipe_params,
             commands::export_recipe_image,
-            commands::get_video_info,
             commands::get_video_playlist,
             commands::dav_status,
             commands::dav_start,
@@ -198,6 +226,18 @@ fn main() {
             commands::tray_action,
             commands::hide_tray_menu,
             commands::set_theme_icon,
+            transfer::transfer_pair_code,
+            transfer::transfer_devices,
+            transfer::transfer_records,
+            transfer::transfer_clear_history,
+            transfer::transfer_receive_dir,
+            transfer::transfer_save_dir,
+            transfer::transfer_open_dir,
+            transfer::transfer_queue,
+            transfer::transfer_cancel,
+            transfer::transfer_read_text,
+            transfer::transfer_revoke,
+            transfer::transfer_shortcut,
             player::player_open,
             player::player_set_rect,
             player::player_cmd,

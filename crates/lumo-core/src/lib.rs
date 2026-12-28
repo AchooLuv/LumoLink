@@ -8,10 +8,12 @@ pub mod media;
 pub mod paths;
 pub mod recipe;
 pub mod server;
+pub mod transfer;
 pub mod update;
 pub mod video;
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::db::Db;
@@ -34,8 +36,8 @@ pub struct Core {
     pub http: OnceLock<HttpInfo>,
     pub probe_tx: tokio::sync::mpsc::UnboundedSender<i64>,
     pub dav: dav::DavManager,
-    scan_guard: Mutex<HashSet<i64>>,
-    scan_pending: Mutex<HashSet<i64>>,
+    pub transfer: transfer::TransferState,
+    scans: Mutex<HashMap<i64, bool>>,
 }
 
 impl Core {
@@ -53,8 +55,8 @@ impl Core {
             http: OnceLock::new(),
             probe_tx,
             dav: dav::DavManager::default(),
-            scan_guard: Mutex::new(HashSet::new()),
-            scan_pending: Mutex::new(HashSet::new()),
+            transfer: transfer::TransferState::default(),
+            scans: Mutex::new(HashMap::new()),
         });
 
         let info = server::start_local(core.clone()).await?;
@@ -90,12 +92,15 @@ impl Core {
     /// Starts an incremental scan; concurrent requests for the same root coalesce into one extra pass.
     pub fn trigger_scan(self: &Arc<Self>, root_id: i64) {
         {
-            let mut guard = self.scan_guard.lock().unwrap();
-            if guard.contains(&root_id) {
-                self.scan_pending.lock().unwrap().insert(root_id);
-                return;
+            match self.scans.lock().unwrap().entry(root_id) {
+                Entry::Occupied(mut scan) => {
+                    scan.insert(true);
+                    return;
+                }
+                Entry::Vacant(scan) => {
+                    scan.insert(false);
+                }
             }
-            guard.insert(root_id);
         }
         let core = self.clone();
         tokio::spawn(async move {
@@ -105,9 +110,9 @@ impl Core {
                 if let Err(e) = res {
                     tracing::error!("scan task failed: {e}");
                 }
-                let again = core.scan_pending.lock().unwrap().remove(&root_id);
-                if !again {
-                    core.scan_guard.lock().unwrap().remove(&root_id);
+                let mut scans = core.scans.lock().unwrap();
+                if !std::mem::take(scans.get_mut(&root_id).unwrap()) {
+                    scans.remove(&root_id);
                     break;
                 }
             }

@@ -131,10 +131,7 @@ watch(
   () => library.scanTick,
   () => {
     window.clearTimeout(scanTimer);
-    scanTimer = window.setTimeout(() => {
-      void library.refreshRoots();
-      void refreshCache();
-    }, 600);
+    scanTimer = window.setTimeout(() => void refreshCache(), 600);
   },
 );
 
@@ -145,11 +142,8 @@ watch(
   },
 );
 
-onMounted(async () => {
-  await library.refreshRoots();
+onMounted(() => {
   void refreshCache();
-  void loadCloseAction();
-  void loadAutostart();
   window.addEventListener("focus", onWindowFocus);
 });
 

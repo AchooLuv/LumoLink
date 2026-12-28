@@ -5,14 +5,13 @@ import Icon from "./Icon.vue";
 
 const props = defineProps<{ item: Item; activePreview: number | null }>();
 const emit = defineEmits<{
-  (e: "open", rect: DOMRect, item: Item): void;
+  (e: "open", item: Item): void;
   (e: "hover", id: number | null): void;
 }>();
 
 const loaded = ref(false);
 const previewReady = ref(false);
 const previewFailed = ref(false);
-const cardEl = ref<HTMLElement | null>(null);
 
 const previewing = computed(() => props.activePreview === props.item.id);
 // 悬停预览统一走服务端生成的短预览片（H.264 MP4），不让 WebView 直接解原文件
@@ -25,19 +24,14 @@ watch(previewing, (v) => {
   }
 });
 
-function open() {
-  const rect = cardEl.value?.getBoundingClientRect();
-  if (rect) emit("open", rect, props.item);
-}
 </script>
 
 <template>
   <div
-    ref="cardEl"
     class="vcard"
     @mouseenter="emit('hover', item.id)"
     @mouseleave="emit('hover', null)"
-    @click="open"
+    @click="emit('open', item)"
   >
     <div v-if="!loaded" class="skeleton ph" />
     <img

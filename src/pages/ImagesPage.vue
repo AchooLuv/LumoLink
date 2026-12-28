@@ -3,6 +3,7 @@ import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch
 import { open } from "@tauri-apps/plugin-dialog";
 import { thumbUrl, type Item } from "../api";
 import { useChunkedQuery } from "../composables/useChunkedQuery";
+import { rowsInView } from "../visibleRows";
 import { useLibraryStore } from "../stores/library";
 import { toast } from "../toast";
 import EmptyState from "../components/EmptyState.vue";
@@ -153,7 +154,7 @@ const visibleRows = computed(() => {
   const top = scrollTop.value;
   const bottom = top + viewportH.value;
   const overscan = 500;
-  return rows.value.filter((r) => r.top + r.height >= top - overscan && r.top <= bottom + overscan);
+  return rowsInView(rows.value, top - overscan, bottom + overscan);
 });
 
 function onScroll() {

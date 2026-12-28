@@ -1,12 +1,12 @@
 {
   "name": "lumolink",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "test:unit": "node --experimental-strip-types --test tests/queryPages.test.ts",
+    "test:unit": "node --experimental-strip-types --test tests/queryPages.test.ts tests/visibleRows.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "sign": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign.ps1",

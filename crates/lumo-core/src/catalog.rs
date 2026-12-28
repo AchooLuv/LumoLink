@@ -456,8 +456,12 @@ struct ScanRow {
 }
 
 fn should_skip(entry: &walkdir::DirEntry) -> bool {
-    let name = entry.file_name().to_string_lossy();
-    if entry.file_type().is_dir() {
+    is_excluded_directory(&entry.file_name().to_string_lossy(), entry.file_type().is_dir())
+        || entry.metadata().is_ok_and(|md| is_hidden_or_system(&md))
+}
+
+pub(crate) fn is_excluded_directory(name: &str, directory: bool) -> bool {
+    if directory {
         let lower = name.to_lowercase();
         if matches!(
             lower.as_str(),
@@ -471,19 +475,19 @@ fn should_skip(entry: &walkdir::DirEntry) -> bool {
             return true;
         }
     }
+    false
+}
+
+pub(crate) fn is_hidden_or_system(_metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-        if let Ok(md) = entry.metadata() {
-            let attrs = md.file_attributes();
-            if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
-                return true;
-            }
-        }
+        return _metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0;
     }
-    false
+    #[cfg(not(windows))]
+    { false }
 }
 
 fn read_taken_at(path: &Path) -> Option<i64> {

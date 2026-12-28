@@ -2,11 +2,12 @@
 //! 视频解码/渲染/字幕全部交给 mpv（原生硬解，无转码），
 //! 前端通过 Tauri 命令 + 命名管道（mpv JSON IPC）控制播放。
 
+use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,9 +22,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetWindowRect, MoveWindow, PostThreadMessageW, RegisterClassExW,
+    GetForegroundWindow, GetMessageW, GetWindowRect, MoveWindow, PeekMessageW, PostThreadMessageW, RegisterClassExW,
     SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, CS_DBLCLKS, HWND_TOP,
-    KBDLLHOOKSTRUCT, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_KEYBOARD_LL, WINDOW_EX_STYLE,
+    KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WH_KEYBOARD_LL, WINDOW_EX_STYLE,
     WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
 };
 
@@ -41,9 +42,8 @@ pub(crate) struct Player {
     app: AppHandle,
     child: Child,
     host: HWND,
-    ipc: Mutex<std::fs::File>,
+    ipc: std::fs::File,
     stop_poll: Arc<AtomicBool>,
-    stop_key: Arc<AtomicBool>,
     hook_tid: u32,
 }
 
@@ -53,16 +53,13 @@ unsafe impl Send for Player {}
 impl Player {
     fn close(mut self) {
         self.stop_poll.store(true, Ordering::SeqCst);
-        self.stop_key.store(true, Ordering::SeqCst);
         if self.hook_tid != 0 {
             unsafe {
                 let _ = PostThreadMessageW(self.hook_tid, WM_QUIT, WPARAM(0), LPARAM(0));
             }
         }
-        if let Ok(mut f) = self.ipc.lock() {
-            let _ = f.write_all(b"{\"command\":[\"quit\"]}\n");
-            let _ = f.flush();
-        }
+        let _ = self.ipc.write_all(b"{\"command\":[\"quit\"]}\n");
+        let _ = self.ipc.flush();
         let mut exited = false;
         for _ in 0..40 {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -82,7 +79,7 @@ impl Player {
 }
 
 static HOST_CLASS_ATOM: OnceLock<u16> = OnceLock::new();
-static KEY_TARGET: AtomicIsize = AtomicIsize::new(0);
+thread_local! { static KEY_TARGET: Cell<isize> = const { Cell::new(0) }; }
 static KEY_APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn hinstance() -> HINSTANCE {
@@ -133,7 +130,7 @@ unsafe extern "system" fn kb_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
     if code >= 0 {
         let msg = wparam.0 as u32;
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            let target = KEY_TARGET.load(Ordering::SeqCst);
+            let target = KEY_TARGET.get();
             if target != 0 && GetForegroundWindow().0 as isize == target {
                 let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let name = match kb.vkCode {
@@ -159,11 +156,14 @@ unsafe extern "system" fn kb_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-fn spawn_key_hook(app: AppHandle, target: isize, stop: Arc<AtomicBool>) -> u32 {
+fn spawn_key_hook(app: AppHandle, target: isize) -> u32 {
     let (tx, rx) = std::sync::mpsc::channel::<u32>();
     thread::spawn(move || unsafe {
         let _ = KEY_APP.set(app);
-        KEY_TARGET.store(target, Ordering::SeqCst);
+        KEY_TARGET.set(target);
+        let mut msg = MSG::default();
+        // Create the queue before exposing the thread ID to PostThreadMessageW.
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         let hmod = GetModuleHandleW(None).ok();
         let hook = SetWindowsHookExW(
             WH_KEYBOARD_LL,
@@ -171,18 +171,15 @@ fn spawn_key_hook(app: AppHandle, target: isize, stop: Arc<AtomicBool>) -> u32 {
             hmod.map(|m| HINSTANCE(m.0)),
             0,
         );
-        let tid = GetCurrentThreadId();
-        let _ = tx.send(tid);
         if let Ok(hook) = hook {
-            let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            if tx.send(GetCurrentThreadId()).is_ok() {
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
             let _ = UnhookWindowsHookEx(hook);
         }
-        KEY_TARGET.store(0, Ordering::SeqCst);
-        let _ = stop.load(Ordering::SeqCst);
     });
     rx.recv_timeout(Duration::from_secs(1)).unwrap_or(0)
 }
@@ -247,7 +244,7 @@ fn spawn_mouse_poll(app: AppHandle, host: isize, stop: Arc<AtomicBool>) {
     });
 }
 
-fn spawn_event_reader(app: AppHandle, pipe: String, stop: Arc<AtomicBool>, subs: Vec<String>) {
+fn spawn_event_reader(app: AppHandle, conn: std::fs::File, mut writer: std::fs::File, stop: Arc<AtomicBool>, subs: Vec<String>) {
     // time-pos / demuxer-cache-time 在播放时每帧都会变化，直接转发会以 30~60 次/秒
     // 刷爆前端事件通道；这里用独立节拍线程合并成 10Hz 推送（有变化才发）
     let latest_time: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
@@ -277,32 +274,6 @@ fn spawn_event_reader(app: AppHandle, pipe: String, stop: Arc<AtomicBool>, subs:
         });
     }
     thread::spawn(move || {
-        let Some(conn) = connect_pipe(&pipe, Duration::from_secs(3)) else {
-            return;
-        };
-        let Ok(mut writer) = conn.try_clone() else {
-            return;
-        };
-        let props = [
-            "time-pos",
-            "duration",
-            "pause",
-            "track-list",
-            "volume",
-            "mute",
-            "speed",
-            "paused-for-cache",
-            "demuxer-cache-time",
-            "sub-delay",
-            "sid",
-        ];
-        for (i, p) in props.iter().enumerate() {
-            let line = json!({ "command": ["observe_property", i + 1, p] });
-            if writer.write_all(format!("{line}\n").as_bytes()).is_err() {
-                return;
-            }
-        }
-        let _ = writer.flush();
         let mut subs_pending = subs;
         // 文件加载后顺手向 mpv 查询元数据，组装成 meta 事件推给前端信息面板，
         // 这样信息面板不需要再单独起一个 mpv 进程去探测同一文件
@@ -455,6 +426,13 @@ fn write_ipc(file: &mut std::fs::File, cmd: Value) -> Result<(), String> {
     file.flush().map_err(|e| e.to_string())
 }
 
+#[derive(serde::Deserialize)]
+pub struct PlaybackSettings {
+    volume: u8,
+    muted: bool,
+    speed: f64,
+}
+
 #[tauri::command]
 pub async fn player_open(
     app: AppHandle,
@@ -464,6 +442,7 @@ pub async fn player_open(
     y: f64,
     w: f64,
     h: f64,
+    playback: PlaybackSettings,
 ) -> Result<(), String> {
     let core = app.state::<AppState>().core.clone();
     let item = lumo_core::catalog::get_item(&core, id).ok_or_else(|| "视频不存在".to_string())?;
@@ -487,7 +466,6 @@ pub async fn player_open(
     let input_conf = tmp.join("lumolink-mpv-input.conf");
     let _ = std::fs::write(&input_conf, "WHEEL_UP add volume 5\nWHEEL_DOWN add volume -5\n");
     let pipe = pipe_path();
-    let _ = std::fs::remove_file(&pipe);
 
     let mut args: Vec<String> = vec![
         "--no-config".into(),
@@ -504,9 +482,11 @@ pub async fn player_open(
         "--sub-auto=no".into(),
         "--sid=no".into(),
         "--keep-open=no".into(),
-        "--idle=no".into(),
+        "--idle=once".into(),
         "--cursor-autohide=no".into(),
-        "--volume=90".into(),
+        format!("--volume={}", playback.volume),
+        format!("--mute={}", if playback.muted { "yes" } else { "no" }),
+        format!("--speed={}", playback.speed),
         "--volume-max=100".into(),
         format!("--input-conf={}", input_conf.display()),
     ];
@@ -523,8 +503,6 @@ pub async fn player_open(
             args.push(format!("--log-file={path}"));
         }
     }
-    args.push("--".into());
-    args.push(item.path.clone());
 
     let mut cmd = Command::new(&mpv);
     cmd.args(&args)
@@ -540,7 +518,7 @@ pub async fn player_open(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let child = match cmd.spawn() {
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = run_on_main(&app, move || destroy_host(host_raw));
@@ -548,12 +526,27 @@ pub async fn player_open(
         }
     };
 
-    let Some(ipc) = connect_pipe(&pipe, Duration::from_secs(5)) else {
-        let mut child = child;
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = run_on_main(&app, move || destroy_host(host_raw));
-        return Err("连接 mpv 控制通道失败".into());
+    let connections = (|| {
+        let ipc = connect_pipe(&pipe, Duration::from_secs(5)).ok_or("连接 mpv 控制通道失败")?;
+        let events = connect_pipe(&pipe, Duration::from_secs(3)).ok_or("连接 mpv 事件通道失败")?;
+        let mut writer = events.try_clone().map_err(|e| e.to_string())?;
+        let props = ["time-pos", "duration", "pause", "track-list", "volume", "mute", "speed",
+            "paused-for-cache", "demuxer-cache-time", "sub-delay", "sid"];
+        for (i, p) in props.iter().enumerate() {
+            write_ipc(&mut writer, json!({ "command": ["observe_property", i + 1, p] }))?;
+        }
+        // Load through the same client so it receives file-loaded even for fast local files.
+        write_ipc(&mut writer, json!({ "command": ["loadfile", item.path] }))?;
+        Ok::<_, String>((ipc, events, writer))
+    })();
+    let (ipc, events, writer) = match connections {
+        Ok(connections) => connections,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = run_on_main(&app, move || destroy_host(host_raw));
+            return Err(e);
+        }
     };
 
     // 外挂字幕路径：由事件线程在 file-loaded 之后交给 mpv（不自动选中）
@@ -566,18 +559,16 @@ pub async fn player_open(
     }
 
     let stop_poll = Arc::new(AtomicBool::new(false));
-    let stop_key = Arc::new(AtomicBool::new(false));
-    spawn_event_reader(app.clone(), pipe, stop_poll.clone(), ext_subs);
+    spawn_event_reader(app.clone(), events, writer, stop_poll.clone(), ext_subs);
     spawn_mouse_poll(app.clone(), host_raw, stop_poll.clone());
-    let hook_tid = spawn_key_hook(app.clone(), parent, stop_key.clone());
+    let hook_tid = spawn_key_hook(app.clone(), parent);
 
     let player = Player {
         app: app.clone(),
         child,
         host,
-        ipc: Mutex::new(ipc),
+        ipc,
         stop_poll,
-        stop_key,
         hook_tid,
     };
     *state.0.lock().unwrap() = Some(player);
@@ -607,12 +598,11 @@ pub fn player_set_rect(state: State<'_, PlayerState>, x: f64, y: f64, w: f64, h:
 
 #[tauri::command]
 pub fn player_cmd(state: State<'_, PlayerState>, cmd: Vec<Value>) -> Result<(), String> {
-    let guard = state.0.lock().unwrap();
-    let Some(p) = guard.as_ref() else {
+    let mut guard = state.0.lock().unwrap();
+    let Some(p) = guard.as_mut() else {
         return Ok(());
     };
-    let mut ipc = p.ipc.lock().map_err(|_| "播放器状态异常".to_string())?;
-    write_ipc(&mut ipc, json!({ "command": cmd }))
+    write_ipc(&mut p.ipc, json!({ "command": cmd }))
 }
 
 #[tauri::command]

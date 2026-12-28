@@ -13,7 +13,6 @@ interface SubTrack {
 
 const props = defineProps<{
   item: Item;
-  originRect: DOMRect | null;
   rootIds: number[] | null;
   sort: string;
   search: string;
@@ -54,15 +53,13 @@ const subDelay = ref(0);
 const dragging = ref(false);
 const dragRatio = ref(0);
 const fullscreen = ref(false);
-const closing = ref(false);
 
 let playerActive = false;
 let hideTimer = 0;
 let syncTimer = 0;
-let infoTimer = 0;
 let closingFlag = false;
 let ro: ResizeObserver | null = null;
-let unlisteners: UnlistenFn[] = [];
+const unlisteners: UnlistenFn[] = [];
 let loadSeq = 0;
 let loadQueue: Promise<void> = Promise.resolve();
 
@@ -268,8 +265,6 @@ function onMpvEvent(ev: any) {
         break;
     }
   } else if (ev.event === "meta") {
-    // 播放器 mpv 在 file-loaded 后直接回传的元数据（正常路径，无需二次探测）
-    window.clearTimeout(infoTimer);
     const d = ev.data;
     if (d) {
       info.value = {
@@ -295,6 +290,7 @@ function onMpvEvent(ev: any) {
   } else if (ev.event === "file-loaded") {
     buffering.value = false;
   } else if (ev.event === "end-file") {
+    infoLoading.value = false;
     if (ev.reason === "eof") onEnded();
     else if (ev.reason === "error") void playerFail("视频播放失败");
   }
@@ -306,7 +302,6 @@ async function playerFail(msg: string) {
   buffering.value = false;
   playing.value = false;
   infoLoading.value = false;
-  window.clearTimeout(infoTimer);
   if (playerActive) {
     playerActive = false;
     await api.playerClose().catch(() => undefined);
@@ -316,13 +311,13 @@ async function playerFail(msg: string) {
 function playNext() {
   const idx = currentIndex.value;
   if (idx >= 0 && idx < playlist.value.length - 1) {
-    void loadCurrent(playlist.value[idx + 1], true);
+    void loadCurrent(playlist.value[idx + 1]);
   }
 }
 
 function playPrev() {
   const idx = currentIndex.value;
-  if (idx > 0) void loadCurrent(playlist.value[idx - 1], true);
+  if (idx > 0) void loadCurrent(playlist.value[idx - 1]);
 }
 
 function onEnded() {
@@ -407,7 +402,7 @@ async function loadPlaylist() {
   }
 }
 
-async function loadCurrentNow(item: Item, autoplay: boolean, seq: number) {
+async function loadCurrentNow(item: Item, seq: number) {
   if (closingFlag || seq !== loadSeq) return;
   const id = item.id;
   current.value = item;
@@ -428,71 +423,44 @@ async function loadCurrentNow(item: Item, autoplay: boolean, seq: number) {
     playerActive = false;
     await api.playerClose().catch(() => undefined);
   }
-  if (closingFlag || seq !== loadSeq) return;
-  // 视频信息由播放器 mpv 的 meta 事件回传；若 1.5s 内没收到（如事件丢失），
-  // 再用独立的 mpv 探测兜底
-  window.clearTimeout(infoTimer);
-  infoTimer = window.setTimeout(() => {
-    if (infoLoading.value && current.value.id === id) void loadInfo(id);
-  }, 1500);
   await nextTick();
   if (closingFlag || seq !== loadSeq) return;
   try {
-    await api.playerOpen(id, stageRect());
-    if (closingFlag || seq !== loadSeq || current.value.id !== id) {
+    await api.playerOpen(id, stageRect(), { volume: Math.round(volume.value * 100), muted: muted.value, speed: rate.value });
+    if (closingFlag || seq !== loadSeq || errorMsg.value) {
       await api.playerClose().catch(() => undefined);
       return;
     }
     playerActive = true;
-    cmd(["set_property", "volume", Math.round(volume.value * 100)]);
-    cmd(["set_property", "mute", muted.value]);
-    cmd(["set_property", "speed", rate.value]);
-    if (!autoplay) cmd(["set_property", "pause", true]);
   } catch (e) {
-    if (current.value.id !== id) return;
-    errorMsg.value = "视频播放失败：" + String(e);
-    buffering.value = false;
-    playing.value = false;
+    if (!closingFlag && seq === loadSeq) await playerFail("视频播放失败：" + String(e));
   }
 }
 
 // `player_open` 启动原生子窗口和 mpv 进程，必须串行执行。
 // 否则连续切集时旧请求可能晚于新请求返回并误关掉新会话。
-function loadCurrent(item: Item, autoplay: boolean): Promise<void> {
+function loadCurrent(item: Item): Promise<void> {
   const seq = ++loadSeq;
-  const job = loadQueue.then(() => loadCurrentNow(item, autoplay, seq));
+  const job = loadQueue.then(() => loadCurrentNow(item, seq));
   loadQueue = job.catch(() => undefined);
   return job;
 }
 
-async function loadInfo(id: number) {
-  try {
-    const inf = await api.videoInfo(id);
-    if (current.value.id !== id || info.value) return;
-    info.value = inf;
-    if (inf.durationMs > 0) duration.value = inf.durationMs / 1000;
-  } catch {
-    if (current.value.id === id && !info.value) info.value = null;
-  } finally {
-    if (current.value.id === id) infoLoading.value = false;
-  }
-}
-
-async function close() {
-  if (closingFlag) return;
+function detachPlayer() {
   closingFlag = true;
-  loadSeq++;
-  closing.value = true;
   window.clearTimeout(hideTimer);
   window.clearTimeout(syncTimer);
-  window.clearTimeout(infoTimer);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("resize", scheduleSync);
   window.removeEventListener("fullscreenchange", onFullscreenChange);
   ro?.disconnect();
   ro = null;
-  for (const u of unlisteners) u();
-  unlisteners = [];
+  for (const u of unlisteners.splice(0)) u();
+}
+
+async function close() {
+  if (closingFlag) return;
+  detachPlayer();
   playerActive = false;
   await loadQueue.catch(() => undefined);
   await api.playerClose().catch(() => undefined);
@@ -526,11 +494,18 @@ onMounted(async () => {
   window.addEventListener("keydown", onKey);
   window.addEventListener("resize", scheduleSync);
   window.addEventListener("fullscreenchange", onFullscreenChange);
-  unlisteners.push(await listen<any>("mpv-event", (e) => onMpvEvent(e.payload)));
-  unlisteners.push(await listen<string>("mpv-key", (e) => handleKey(e.payload)));
-  unlisteners.push(await listen("mpv-mouse", () => showControls()));
-  unlisteners.push(await listen("mpv-click", () => togglePlay()));
-  unlisteners.push(await listen("mpv-dblclick", () => toggleFullscreen()));
+  await Promise.all([
+    listen("mpv-event", (e) => onMpvEvent(e.payload)),
+    listen<string>("mpv-key", (e) => handleKey(e.payload)),
+    listen("mpv-mouse", showControls),
+    listen("mpv-click", togglePlay),
+    listen("mpv-dblclick", toggleFullscreen),
+  ].map(async (pending) => {
+    const unlisten = await pending;
+    if (closingFlag) unlisten();
+    else unlisteners.push(unlisten);
+  }));
+  if (closingFlag) return;
   showControls();
   void loadPlaylist();
   await nextTick();
@@ -538,19 +513,11 @@ onMounted(async () => {
     ro = new ResizeObserver(() => scheduleSync());
     ro.observe(stageEl.value);
   }
-  await loadCurrent(props.item, true);
+  await loadCurrent(props.item);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKey);
-  window.removeEventListener("resize", scheduleSync);
-  window.removeEventListener("fullscreenchange", onFullscreenChange);
-  window.clearTimeout(hideTimer);
-  window.clearTimeout(syncTimer);
-  window.clearTimeout(infoTimer);
-  ro?.disconnect();
-  for (const u of unlisteners) u();
-  unlisteners = [];
+  detachPlayer();
   if (playerActive) {
     playerActive = false;
     void api.playerClose().catch(() => undefined);
@@ -599,7 +566,7 @@ onBeforeUnmount(() => {
             :key="p.id"
             class="pl-item"
             :class="{ active: p.id === current.id }"
-            @click="loadCurrent(p, true)"
+            @click="loadCurrent(p)"
           >
             <span class="pl-idx num">{{ i + 1 }}</span>
             <span class="pl-name">{{ p.name }}</span>

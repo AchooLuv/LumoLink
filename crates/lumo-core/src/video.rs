@@ -415,37 +415,33 @@ pub async fn video_thumb_bytes(core: &Arc<Core>, item: &Item) -> Result<Vec<u8>,
     .map_err(|e| e.to_string())
 }
 
-pub async fn preview_bytes(core: &Arc<Core>, item: &Item) -> Result<Vec<u8>, String> {
+pub async fn preview_file(core: &Arc<Core>, item: &Item) -> Result<PathBuf, String> {
     let key = media::cache_key(&item.path, item.size, item.mtime_ms);
     let dest = core.paths.video_previews_dir.join(format!("{key}.mp4"));
-    if let Ok(bytes) = tokio::fs::read(&dest).await {
-        return Ok(bytes);
+    let guard = core.thumbs.lock_for(&format!("{key}.mp4")).lock_owned().await;
+    if tokio::fs::try_exists(&dest).await.map_err(|e| e.to_string())? {
+        return Ok(dest);
     }
-    let lock = core.thumbs.lock_for(&key);
-    let _guard = lock.lock().await;
-    if let Ok(bytes) = tokio::fs::read(&dest).await {
-        return Ok(bytes);
-    }
-    let _permit = core.thumbs.sem.acquire().await.map_err(|e| e.to_string())?;
+    let permit = core.thumbs.sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
     let core2 = core.clone();
     let item2 = item.clone();
-    tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        // Encoding can outlive the request. Keep the cache lock and permit until mpv exits.
+        let (_guard, _permit) = (guard, permit);
         let dur = item2.duration_ms.unwrap_or(0) as f64 / 1000.0;
-        let mut start = if dur > 0.0 {
+        let start = if dur > 0.0 {
             (dur * 0.1).min(1.5)
         } else {
             1.0
         };
-        if dur > 0.0 && start > dur * 0.5 {
-            start = (dur * 0.5).max(0.0);
-        }
         let end = start + 4.0;
         let exe = core2.mpv.exe()?;
-        let _ = std::fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")));
+        std::fs::create_dir_all(&core2.paths.video_previews_dir).map_err(|e| e.to_string())?;
+        let partial = dest.with_extension("part");
         let mut cmd = Command::new(exe);
         cmd.arg("--no-config")
             .arg("--no-terminal")
-            .arg(format!("--o={}", dest.display()))
+            .arg(format!("--o={}", partial.display()))
             .args([
                 "--of=mp4",
                 "--ovc=libx264",
@@ -462,12 +458,17 @@ pub async fn preview_bytes(core: &Arc<Core>, item: &Item) -> Result<Vec<u8>, Str
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         hide_console(&mut cmd);
-        let status = cmd.status().map_err(|e| e.to_string())?;
-        if !status.success() {
-            let _ = std::fs::remove_file(&dest);
-            return Err("mpv 预览生成失败".into());
+        let result = cmd.status().map_err(|e| e.to_string()).and_then(|status| {
+            if !status.success() {
+                return Err("mpv 预览生成失败".into());
+            }
+            std::fs::rename(&partial, &dest).map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(partial);
+            return Err(e);
         }
-        std::fs::read(&dest).map_err(|e| e.to_string())
+        Ok(dest)
     })
     .await
     .map_err(|e| e.to_string())?

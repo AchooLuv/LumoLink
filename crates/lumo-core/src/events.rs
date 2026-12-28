@@ -18,6 +18,19 @@ pub enum AppEvent {
     VideoProbed {
         id: i64,
     },
+    TransferChanged,
+    TransferDevicePaired {
+        id: String,
+        name: String,
+    },
+    TransferDeviceUnpaired {
+        id: String,
+    },
+    TransferCompleted {
+        name: String,
+        count: u64,
+        incoming: bool,
+    },
 }
 
 #[derive(Clone)]

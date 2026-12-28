@@ -3,6 +3,7 @@ import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch
 import { open } from "@tauri-apps/plugin-dialog";
 import { type Item } from "../api";
 import { useChunkedQuery } from "../composables/useChunkedQuery";
+import { rowsInView } from "../visibleRows";
 import { useLibraryStore } from "../stores/library";
 import { toast } from "../toast";
 import EmptyState from "../components/EmptyState.vue";
@@ -50,12 +51,11 @@ const containerW = ref(0);
 const viewportH = ref(0);
 const scrollTop = ref(0);
 const hoverId = ref<number | null>(null);
-const player = ref<{ item: Item; rect: DOMRect } | null>(null);
+const player = ref<Item | null>(null);
 
 let hoverTimer = 0;
 let searchTimer = 0;
 let scanTimer = 0;
-let probeTimer = 0;
 let ro: ResizeObserver | null = null;
 
 watch(searchInput, (v) => {
@@ -89,18 +89,10 @@ watch(
 );
 
 watch(
-  () => library.scanTick,
+  [() => library.scanTick, () => library.probeTick],
   () => {
     window.clearTimeout(scanTimer);
-    scanTimer = window.setTimeout(() => void refreshLoaded(), 420);
-  },
-);
-
-watch(
-  () => library.probeTick,
-  () => {
-    window.clearTimeout(probeTimer);
-    probeTimer = window.setTimeout(() => void refreshLoaded(), 520);
+    scanTimer = window.setTimeout(() => void refreshLoaded(), 520);
   },
 );
 
@@ -139,7 +131,7 @@ const visibleRows = computed(() => {
   const top = scrollTop.value;
   const bottom = top + viewportH.value;
   const overscan = 420;
-  return rows.value.filter((r) => r.top + r.height >= top - overscan && r.top <= bottom + overscan);
+  return rowsInView(rows.value, top - overscan, bottom + overscan);
 });
 
 function onScroll() {
@@ -195,7 +187,6 @@ onBeforeUnmount(() => {
   window.clearTimeout(hoverTimer);
   window.clearTimeout(searchTimer);
   window.clearTimeout(scanTimer);
-  window.clearTimeout(probeTimer);
 });
 
 const scanningRoot = computed(() => {
@@ -230,9 +221,9 @@ async function pickFolder() {
   }
 }
 
-function openPlayer(rect: DOMRect, item: Item) {
+function openPlayer(item: Item) {
   hoverId.value = null;
-  player.value = { item, rect };
+  player.value = item;
 }
 </script>
 
@@ -312,8 +303,7 @@ function openPlayer(rect: DOMRect, item: Item) {
 
     <VideoPlayer
       v-if="player"
-      :item="player.item"
-      :origin-rect="player.rect"
+      :item="player"
       :root-ids="rootIds"
       :sort="sort"
       :search="search"

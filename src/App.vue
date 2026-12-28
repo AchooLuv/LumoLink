@@ -11,18 +11,20 @@ import Toasts from "./components/Toasts.vue";
 import ImagesPage from "./pages/ImagesPage.vue";
 import VideosPage from "./pages/VideosPage.vue";
 import SharePage from "./pages/SharePage.vue";
+import TransferPage from './pages/TransferPage.vue';
 import SettingsPage from "./pages/SettingsPage.vue";
 
-type PageKey = "images" | "videos" | "share" | "settings";
+type PageKey = "images" | "videos" | "share" | "transfer" | "settings";
 
 const page = ref<PageKey>("images");
 const library = useLibraryStore();
-const pages = { images: ImagesPage, videos: VideosPage, share: SharePage, settings: SettingsPage };
+const pages = { images: ImagesPage, videos: VideosPage, share: SharePage, transfer: TransferPage, settings: SettingsPage };
 const scanningCount = computed(() => Object.keys(library.scanning).length);
 
 const closePrompt = ref(false);
 const rememberClose = ref(true);
 let unlistenClose: UnlistenFn | null = null;
+let unlistenEvents: UnlistenFn | null = null;
 
 async function chooseClose(action: CloseAction) {
   closePrompt.value = false;
@@ -43,7 +45,7 @@ onMounted(async () => {
   } catch (e) {
     toast("初始化失败：" + String(e), "error");
   }
-  await onAppEvent((ev) => {
+  unlistenEvents = await onAppEvent((ev) => {
     if (ev.type === "scanProgress" && ev.rootId != null) {
       library.scanning = {
         ...library.scanning,
@@ -63,10 +65,12 @@ onMounted(async () => {
     rememberClose.value = true;
     closePrompt.value = true;
   });
-  library.ready = true;
 });
 
-onUnmounted(() => unlistenClose?.());
+onUnmounted(() => {
+  unlistenEvents?.();
+  unlistenClose?.();
+});
 </script>
 
 <template>

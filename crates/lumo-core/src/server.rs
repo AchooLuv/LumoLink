@@ -149,6 +149,8 @@ async fn h_recipe_cover(
 async fn h_preview(
     State(core): State<Arc<Core>>,
     AxPath((token, id)): AxPath<(String, i64)>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Response {
     if let Err(r) = check(&core, &token) {
         return r;
@@ -156,13 +158,15 @@ async fn h_preview(
     let Some(item) = catalog::get_item(&core, id) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    match video::preview_bytes(&core, &item).await {
-        Ok(bytes) => {
-            let mut res = ([(header::CONTENT_TYPE, "video/mp4")], bytes).into_response();
-            res.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
-            );
+    match video::preview_file(&core, &item).await {
+        Ok(path) => {
+            let mut res = serve_file(&path, &headers, "video/mp4", method == Method::HEAD).await;
+            if res.status().is_success() {
+                res.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=31536000, immutable"),
+                );
+            }
             res
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
@@ -261,4 +265,33 @@ pub async fn serve_file(path: &Path, headers: &HeaderMap, content_type: &str, is
     builder
         .body(body)
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "response error").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn file_responses_stream_the_requested_range_and_omit_the_head_body() {
+        let path = std::env::temp_dir().join(format!("lumolink-range-{}.mp4", uuid::Uuid::new_v4()));
+        tokio::fs::write(&path, b"0123456789").await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-4"));
+        let range = serve_file(&path, &headers, "video/mp4", false).await;
+        assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(range.headers()[header::CONTENT_RANGE], "bytes 2-4/10");
+        assert_eq!(to_bytes(range.into_body(), 3).await.unwrap(), &b"234"[..]);
+
+        let head = serve_file(&path, &HeaderMap::new(), "video/mp4", true).await;
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers()[header::CONTENT_LENGTH], "10");
+        assert!(to_bytes(head.into_body(), 0).await.unwrap().is_empty());
+
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=10-"));
+        let invalid = serve_file(&path, &headers, "video/mp4", false).await;
+        assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(invalid.headers()[header::CONTENT_RANGE], "bytes */10");
+        tokio::fs::remove_file(path).await.unwrap();
+    }
 }

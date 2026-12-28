@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use lumo_core::{accounts, catalog, dav, media, recipe, video, Core};
+use lumo_core::{accounts, catalog, dav, media, recipe, Core};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -238,12 +238,6 @@ pub async fn export_recipe_image(
 }
 
 #[tauri::command]
-pub async fn get_video_info(state: State<'_, AppState>, id: i64) -> Result<video::VideoInfo, String> {
-    let item = catalog::get_item(&state.core, id).ok_or_else(|| "视频不存在".to_string())?;
-    video::video_info(&state.core, &item).await
-}
-
-#[tauri::command]
 pub async fn get_video_playlist(
     state: State<'_, AppState>,
     params: catalog::QueryParams,
@@ -273,12 +267,14 @@ pub async fn dav_start(state: State<'_, AppState>, port: Option<u16>) -> Result<
     }
     state.core.dav.start(&state.core, port).await?;
     let _ = accounts::set_setting(&state.core.db, "davPort", &port.to_string());
+    let _ = accounts::set_setting(&state.core.db, "davEnabled", "1");
     Ok(dav::status(&state.core.dav))
 }
 
 #[tauri::command]
 pub async fn dav_stop(state: State<'_, AppState>) -> Result<dav::DavStatus, String> {
     state.core.dav.stop();
+    let _ = accounts::set_setting(&state.core.db, "davEnabled", "0");
     Ok(dav::status(&state.core.dav))
 }
 

@@ -17,7 +17,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use crate::accounts;
+use crate::{accounts, catalog};
 use crate::server::serve_file;
 use crate::Core;
 
@@ -41,7 +41,7 @@ const SEGMENT: &AsciiSet = &CONTROLS
 #[derive(Default)]
 pub struct DavManager {
     inner: Mutex<Option<Running>>,
-    auth: Mutex<HashMap<String, (bool, Instant)>>,
+    auth: Mutex<HashMap<String, ((i64, bool), Instant)>>,
 }
 
 struct Running {
@@ -56,7 +56,7 @@ impl DavManager {
         self.auth.lock().unwrap().clear();
     }
 
-    fn cached_auth(&self, key: &str) -> Option<bool> {
+    fn cached_auth(&self, key: &str) -> Option<(i64, bool)> {
         let mut cache = self.auth.lock().unwrap();
         match cache.get(key) {
             Some((can_write, at)) if at.elapsed() < AUTH_TTL => Some(*can_write),
@@ -68,12 +68,12 @@ impl DavManager {
         }
     }
 
-    fn store_auth(&self, key: String, can_write: bool) {
+    fn store_auth(&self, key: String, account: (i64, bool)) {
         let mut cache = self.auth.lock().unwrap();
         if cache.len() >= 64 {
             cache.clear();
         }
-        cache.insert(key, (can_write, Instant::now()));
+        cache.insert(key, (account, Instant::now()));
     }
 
     pub async fn start(&self, core: &Arc<Core>, port: u16) -> Result<(), String> {
@@ -81,8 +81,12 @@ impl DavManager {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
             .await
             .map_err(|e| format!("无法监听端口 {port}：{e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let app = Router::new().fallback(any(dav_handler)).with_state(core.clone());
+        let app = Router::new()
+            .merge(crate::transfer::routes())
+            .fallback(any(dav_handler))
+            .with_state(core.clone());
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -144,8 +148,11 @@ pub fn status(manager: &DavManager) -> DavStatus {
 #[derive(Clone)]
 struct Mount {
     vname: String,
+    label: String,
     root_id: i64,
     path: PathBuf,
+    scope: String,
+    max_depth: i64,
 }
 
 fn sanitize_name(name: &str) -> String {
@@ -168,19 +175,21 @@ fn sanitize_name(name: &str) -> String {
 }
 
 fn mounts(core: &Core) -> Vec<Mount> {
-    let roots: Vec<(i64, String, String)> = core
+    let roots: Vec<(i64, String, String, String, i64)> = core
         .db
         .with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, path FROM roots ORDER BY CASE scope WHEN 'image' THEN 0 ELSE 1 END, id",
+                "SELECT id, name, path, scope, max_depth FROM roots ORDER BY CASE scope WHEN 'image' THEN 0 ELSE 1 END, id",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
             rows.collect()
         })
         .unwrap_or_default();
     let mut used: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(roots.len());
-    for (id, name, path) in roots {
+    for (id, name, path, scope, max_depth) in roots {
         let base = sanitize_name(&name);
         let mut vname = base.clone();
         let mut n = 2;
@@ -191,8 +200,11 @@ fn mounts(core: &Core) -> Vec<Mount> {
         used.insert(vname.to_lowercase());
         out.push(Mount {
             vname,
+            label: name,
             root_id: id,
             path: PathBuf::from(path),
+            scope,
+            max_depth,
         });
     }
     out
@@ -285,12 +297,34 @@ fn is_noise(name: &str) -> bool {
         || name.starts_with(".lumolink-put-")
 }
 
-fn collection_xml(href: &str, display: &str, mtime: Option<SystemTime>) -> String {
+fn in_library(mount: &Mount, path: &Path, name: &str, md: &std::fs::Metadata, depth: usize) -> bool {
+    if catalog::is_excluded_directory(name, md.is_dir()) || catalog::is_hidden_or_system(md) {
+        return false;
+    }
+    let max_depth = mount.max_depth.clamp(1, 10) as usize;
+    if md.is_dir() {
+        return depth <= max_depth;
+    }
+    let ext = catalog::file_ext_lower(path);
+    md.is_file() && depth <= max_depth + 1 && match mount.scope.as_str() {
+        "image" => catalog::is_image_ext(&ext),
+        "video" => catalog::is_video_ext(&ext),
+        _ => false,
+    }
+}
+
+fn collection_xml(href: &str, display: &str, mtime: Option<SystemTime>, library: Option<(&str, i64)>) -> String {
     let mut s = format!(
         "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype><D:collection/></D:resourcetype>",
         xml_escape(href),
         xml_escape(display)
     );
+    if let Some((scope, max_depth)) = library {
+        s.push_str(&format!(
+            r#"<L:library xmlns:L="urn:lumolink" scope="{}" max-depth="{}"/>"#,
+            xml_escape(scope), max_depth
+        ));
+    }
     if let Some(t) = mtime {
         s.push_str(&format!("<D:getlastmodified>{}</D:getlastmodified>", http_date(t)));
     }
@@ -355,7 +389,7 @@ fn options_response(can_write: bool) -> Response {
         .unwrap()
 }
 
-async fn verify_cached(core: &Arc<Core>, user: &str, pass: &str) -> Option<bool> {
+async fn verify_cached(core: &Arc<Core>, user: &str, pass: &str) -> Option<(i64, bool)> {
     let mut hasher = Sha256::new();
     hasher.update(user.as_bytes());
     hasher.update(b"\0");
@@ -383,10 +417,7 @@ async fn dav_handler(State(core): State<Arc<Core>>, req: Request<Body>) -> Respo
     let headers = parts.headers.clone();
     let path = parts.uri.path().to_string();
 
-    let Some((user, pass)) = parse_basic_auth(&headers) else {
-        return unauthorized();
-    };
-    let Some(can_write) = verify_cached(&core, &user, &pass).await else {
+    let Some((_, can_write)) = authenticated_account(&core, &headers).await else {
         return unauthorized();
     };
 
@@ -409,7 +440,15 @@ async fn dav_handler(State(core): State<Arc<Core>>, req: Request<Body>) -> Respo
     }
 }
 
+pub(crate) async fn authenticated_account(core: &Arc<Core>, headers: &HeaderMap) -> Option<(i64, bool)> {
+    let (user, pass) = parse_basic_auth(headers)?;
+    verify_cached(core, &user, &pass).await
+}
+
 fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response {
+    let library_header = headers.get("x-lumolink-library");
+    let include_library = library_header.is_some_and(|v| v == "1");
+    let filtered = include_library && headers.get("x-lumolink-library-view").is_some_and(|v| v == "1");
     let depth = headers
         .get("depth")
         .and_then(|v| v.to_str().ok())
@@ -427,12 +466,14 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n");
     match target {
         Target::Root => {
-            xml.push_str(&collection_xml("/", "LumoLink", None));
+            xml.push_str(&collection_xml("/", "LumoLink", None, None));
             if depth != "0" {
+                // Only companion clients need catalog settings. Keep standard DAV listings unchanged.
                 for m in mounts(core) {
                     let href = href_for(&m, "", true);
                     let mtime = std::fs::metadata(&m.path).ok().and_then(|md| md.modified().ok());
-                    xml.push_str(&collection_xml(&href, &m.vname, mtime));
+                    let label = if filtered { &m.label } else { &m.vname };
+                    xml.push_str(&collection_xml(&href, label, mtime, include_library.then_some((&m.scope, m.max_depth))));
                 }
             }
         }
@@ -441,17 +482,22 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
                 return StatusCode::NOT_FOUND.into_response();
             };
             let is_dir = meta.is_dir();
+            let entry_depth = Path::new(&rel).components().count();
             let href = href_for(&mount, &rel, is_dir);
             let display = if rel.is_empty() {
-                mount.vname.clone()
+                if filtered { mount.label.clone() } else { mount.vname.clone() }
             } else {
                 Path::new(&rel)
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default()
             };
+            if filtered && entry_depth > 0 && !in_library(&mount, &abs, &display, &meta, entry_depth) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             if is_dir {
-                xml.push_str(&collection_xml(&href, &display, meta.modified().ok()));
+                xml.push_str(&collection_xml(&href, &display, meta.modified().ok(),
+                    filtered.then_some((&mount.scope, mount.max_depth.clamp(1, 10) - entry_depth as i64))));
                 if depth != "0" {
                     if let Ok(rd) = std::fs::read_dir(&abs) {
                         let mut entries: Vec<_> = rd
@@ -462,6 +508,9 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
                                     return None;
                                 }
                                 let md = e.metadata().ok()?;
+                                if filtered && (is_directory_link(&md) || !in_library(&mount, &e.path(), &name, &md, entry_depth + 1)) {
+                                    return None;
+                                }
                                 let is_dir = md.is_dir();
                                 Some((!is_dir, name.to_lowercase(), name, e.path(), md))
                             })
@@ -475,7 +524,7 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
                             };
                             let child_href = href_for(&mount, &child_rel, md.is_dir());
                             if md.is_dir() {
-                                xml.push_str(&collection_xml(&child_href, &name, md.modified().ok()));
+                                xml.push_str(&collection_xml(&child_href, &name, md.modified().ok(), None));
                             } else {
                                 xml.push_str(&file_xml(&child_href, &name, &child_path, &md));
                             }
@@ -488,7 +537,22 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
         }
     }
     xml.push_str("</D:multistatus>");
-    xml_response(StatusCode::MULTI_STATUS, xml)
+    let mut response = xml_response(StatusCode::MULTI_STATUS, xml);
+    if filtered {
+        response.headers_mut().insert("x-lumolink-library-view", HeaderValue::from_static("1"));
+        response.headers_mut().insert("x-lumolink-transfer-registration", HeaderValue::from_static("1"));
+    }
+    response
+}
+
+fn is_directory_link(md: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        md.file_type().is_symlink() || (md.is_dir() && md.file_attributes() & 0x400 != 0)
+    }
+    #[cfg(not(windows))]
+    { md.file_type().is_symlink() }
 }
 
 async fn handle_get(core: &Core, url_path: &str, headers: &HeaderMap, is_head: bool) -> Response {

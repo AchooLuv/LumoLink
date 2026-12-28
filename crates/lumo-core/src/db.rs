@@ -75,6 +75,48 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS transfer_devices (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS transfer_device_accounts (
+            device TEXT PRIMARY KEY REFERENCES transfer_devices(id) ON DELETE CASCADE,
+            account INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transfer_revoked_registrations (
+            token_hash TEXT PRIMARY KEY
+        );
+
+        CREATE TABLE IF NOT EXISTS transfers (
+            id TEXT PRIMARY KEY,
+            device TEXT NOT NULL,
+            batch TEXT NOT NULL,
+            direction TEXT NOT NULL CHECK(direction IN ('in','out')),
+            kind TEXT NOT NULL CHECK(kind IN ('file','text')),
+            name TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('waiting','done','cancelled')),
+            path TEXT,
+            batch_count INTEGER NOT NULL,
+            created INTEGER NOT NULL,
+            history_hidden INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS transfers_pending ON transfers(device, direction, state, created);
+        CREATE INDEX IF NOT EXISTS transfers_batch ON transfers(batch, device, direction);
         "#,
-    )
+    )?;
+    let has_history_hidden: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('transfers') WHERE name='history_hidden')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_history_hidden {
+        conn.execute_batch("ALTER TABLE transfers ADD COLUMN history_hidden INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
 }

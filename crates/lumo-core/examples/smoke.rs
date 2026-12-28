@@ -123,8 +123,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("hevc info container={} vcodec={} ext_subs={:?}", vi.container, vi.v_codec, video::external_subtitles(std::path::Path::new(&hevc.path)));
     let vthumb = media::thumb_bytes(&core, hevc.id, 480).await?;
     println!("video thumb bytes={} jpeg={}", vthumb.len(), vthumb[0] == 0xFF && vthumb[1] == 0xD8);
-    let prev = video::preview_bytes(&core, hevc).await?;
-    println!("video preview bytes={} mp4={}", prev.len(), prev.len() > 1000);
+    let preview = video::preview_file(&core, hevc).await?;
+    let len = std::fs::metadata(preview)?.len();
+    println!("video preview bytes={len} mp4={}", len > 1000);
 
     let mkv = vres.items.iter().find(|i| i.name == "演唱会.mkv").unwrap();
     let vi2 = video::video_info(&core, mkv).await?;

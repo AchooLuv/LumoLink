@@ -10,7 +10,6 @@ export const useLibraryStore = defineStore("library", {
     scanTick: 0,
     probeTick: 0,
     defaultDepth: 5,
-    ready: false,
   }),
   actions: {
     roots(scope: Scope): Root[] {

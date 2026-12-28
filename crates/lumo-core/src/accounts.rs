@@ -129,20 +129,20 @@ pub fn delete_account(db: &Db, id: i64) -> Result<Vec<Account>, String> {
     list_accounts(db).map_err(|e| e.to_string())
 }
 
-/// Returns Some(can_write) when the credentials are valid and the account is enabled.
-pub fn verify_account(db: &Db, username: &str, password: &str) -> Option<bool> {
-    let row: Option<(String, i64, i64)> = db
+/// Returns the account ID and whether it can write to WebDAV shares.
+pub(crate) fn verify_account(db: &Db, username: &str, password: &str) -> Option<(i64, bool)> {
+    let row: Option<(i64, String, i64, i64)> = db
         .with(|c| {
             c.query_row(
-                "SELECT password_hash, can_write, enabled FROM accounts WHERE username = ?1",
+                "SELECT id, password_hash, can_write, enabled FROM accounts WHERE username = ?1",
                 [username],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
         })
         .ok()
         .flatten();
-    let (hash, can_write, enabled) = row?;
+    let (id, hash, can_write, enabled) = row?;
     if enabled == 0 {
         return None;
     }
@@ -150,7 +150,7 @@ pub fn verify_account(db: &Db, username: &str, password: &str) -> Option<bool> {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .ok()?;
-    Some(can_write != 0)
+    Some((id, can_write != 0))
 }
 
 pub fn get_setting(db: &Db, key: &str) -> Option<String> {

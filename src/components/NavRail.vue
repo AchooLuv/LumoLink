@@ -2,7 +2,7 @@
 import { theme, toggleTheme } from "../theme";
 import Icon from "./Icon.vue";
 
-type PageKey = "images" | "videos" | "share" | "settings";
+type PageKey = "images" | "videos" | "share" | "transfer" | "settings";
 
 defineProps<{ modelValue: PageKey; scanningCount?: number }>();
 const emit = defineEmits<{ (e: "update:modelValue", v: PageKey): void }>();
@@ -11,6 +11,7 @@ const items: { key: PageKey; label: string; icon: string }[] = [
   { key: "images", label: "图片", icon: "image" },
   { key: "videos", label: "视频", icon: "film" },
   { key: "share", label: "共享", icon: "wifi" },
+  { key: "transfer", label: "互传", icon: "transfer" },
   { key: "settings", label: "设置", icon: "sliders" },
 ];
 </script>
