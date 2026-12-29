@@ -1,7 +1,7 @@
 {
   "name": "lumolink",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
     "tauri": "tauri",
     "sign": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign.ps1",
     "tauri:build:signed": "npm run sign -- -Build",
+    "tauri:build:release": "npm run sign -- -Build -Release",
     "sign:cert": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/init-dev-cert.ps1"
   },
   "dependencies": {

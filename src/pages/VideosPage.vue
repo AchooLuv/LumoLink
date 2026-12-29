@@ -91,8 +91,11 @@ watch(
 watch(
   [() => library.scanTick, () => library.probeTick],
   () => {
-    window.clearTimeout(scanTimer);
-    scanTimer = window.setTimeout(() => void refreshLoaded(), 520);
+    if (scanTimer) return;
+    scanTimer = window.setTimeout(() => {
+      scanTimer = 0;
+      void refreshLoaded();
+    }, 520);
   },
 );
 

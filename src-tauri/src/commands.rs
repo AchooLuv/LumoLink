@@ -336,23 +336,6 @@ pub async fn set_default_depth(state: State<'_, AppState>, depth: i64) -> Result
 }
 
 #[tauri::command]
-pub async fn check_update() -> Result<lumo_core::update::UpdateInfo, String> {
-    lumo_core::update::check(env!("CARGO_PKG_VERSION")).await
-}
-
-#[tauri::command]
-pub fn open_url(url: String) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", &url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {

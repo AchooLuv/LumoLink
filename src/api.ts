@@ -104,8 +104,14 @@ export interface UpdateInfo {
   current: string;
   latest: string;
   hasUpdate: boolean;
-  url: string;
+  notes: string;
+  asset: { size: number } | null;
 }
+
+export type UpdateStatus =
+  | { phase: "idle" | "cancelling" | "ready" | "installing" }
+  | { phase: "downloading"; received: number; total: number }
+  | { phase: "failed"; message: string };
 
 export type CloseAction = "ask" | "tray" | "quit";
 
@@ -179,7 +185,10 @@ export const api = {
   clearCache: () => invoke<number>("clear_cache"),
   setDefaultDepth: (depth: number) => invoke<number>("set_default_depth", { depth }),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
-  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  startUpdate: () => invoke<void>("start_update"),
+  cancelUpdate: () => invoke<void>("cancel_update"),
+  installUpdate: () => invoke<void>("install_update"),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
   getCloseAction: () => invoke<CloseAction>("get_close_action"),
   setCloseAction: (action: CloseAction) => invoke<CloseAction>("set_close_action", { action }),

@@ -180,88 +180,47 @@ pub fn build_probe(got: &[Option<Value>]) -> Result<ProbeData, String> {
     })
 }
 
-fn run_probe(pipe: &str) -> Result<ProbeData, String> {
-    let mut conn = connect_pipe(pipe, Duration::from_secs(3))
-        .ok_or_else(|| "连接 mpv 控制通道失败".to_string())?;
-
-    // mpv 在连接建立后还要打开文件，属性只有在 file-loaded 之后才可读。
-    // 用独立线程按行读取 IPC 输出，主线程带超时等待事件/响应，避免卡死。
-    let reader_conn = conn.try_clone().map_err(|e| e.to_string())?;
-    let (tx, rx) = std::sync::mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(reader_conn);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-                if tx.send(v).is_err() {
-                    break;
-                }
-            }
-        }
-    });
-
-    let load_deadline = Instant::now() + Duration::from_secs(8);
+// 同步管道的克隆句柄共享 I/O 队列。按协议顺序读写，避免阻塞读挡住属性请求。
+fn run_probe(conn: std::fs::File, path: &Path) -> Result<ProbeData, String> {
+    let mut ipc = BufReader::new(conn);
+    let load = json!({ "command": ["loadfile", path] });
+    writeln!(ipc.get_mut(), "{load}").map_err(|e| e.to_string())?;
+    let mut got = vec![None; PROBE_PROPS.len()];
+    let mut remaining = got.len();
+    let mut line = String::new();
     loop {
-        let left = load_deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("读取视频信息超时".into());
+        line.clear();
+        if ipc.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("mpv 控制通道已关闭".into());
         }
-        match rx.recv_timeout(left) {
-            Ok(v) => match v.get("event").and_then(|e| e.as_str()) {
-                Some("file-loaded") => break,
-                Some("end-file") => {
-                    let reason = v
-                        .get("reason")
-                        .and_then(|r| r.as_str())
-                        .unwrap_or("unknown");
-                    return Err(format!("无法打开视频文件（{reason}）"));
+        let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        match v["event"].as_str() {
+            Some("file-loaded") => {
+                for (i, prop) in PROBE_PROPS.iter().enumerate() {
+                    let query = json!({ "command": ["get_property", prop], "request_id": i + 1 });
+                    writeln!(ipc.get_mut(), "{query}").map_err(|e| e.to_string())?;
                 }
-                _ => {}
-            },
-            Err(_) => return Err("读取视频信息超时".into()),
+            }
+            Some("end-file") => return Err("无法打开视频文件".into()),
+            _ => {
+                // loadfile 的默认回复编号为 0，属性查询从 1 开始。
+                let Some(id) = v["request_id"].as_u64() else { continue };
+                if id == 0 {
+                    if v["error"] != "success" {
+                        return Err("无法加载视频文件".into());
+                    }
+                    continue;
+                }
+                let Some(slot) = got.get_mut(id as usize - 1) else { continue };
+                *slot = Some(v["data"].clone());
+                remaining -= 1;
+                if remaining == 0 {
+                    let _ = ipc.get_mut().write_all(b"{\"command\":[\"quit\"]}\n");
+                    return build_probe(&got);
+                }
+            }
         }
     }
-
-    for (i, p) in PROBE_PROPS.iter().enumerate() {
-        let line = json!({ "command": ["get_property", p], "request_id": i + 1 });
-        conn.write_all(format!("{line}\n").as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    let _ = conn.flush();
-
-    let mut got: Vec<Option<Value>> = vec![None; PROBE_PROPS.len()];
-    let mut remaining = PROBE_PROPS.len();
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while remaining > 0 {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let Ok(v) = rx.recv_timeout(left) else { break };
-        let Some(rid) = v.get("request_id").and_then(|r| r.as_u64()) else {
-            continue;
-        };
-        let idx = (rid as usize).saturating_sub(1);
-        if idx < PROBE_PROPS.len() && got[idx].is_none() {
-            got[idx] = Some(if v.get("error").and_then(|e| e.as_str()) == Some("success") {
-                v.get("data").cloned().unwrap_or(Value::Null)
-            } else {
-                Value::Null
-            });
-            remaining -= 1;
-        }
-    }
-    let _ = conn.write_all(b"{\"command\":[\"quit\"]}\n");
-    let _ = conn.flush();
-    if remaining > 0 {
-        return Err("读取视频信息超时".into());
-    }
-    build_probe(&got)
 }
 
 /// 用 mpv 的 JSON IPC 读取元数据（不真正播放：vo/ao 置空并暂停）
@@ -275,7 +234,7 @@ pub fn probe_sync(core: &Core, path: &Path) -> Result<ProbeData, String> {
         "--vo=null",
         "--ao=null",
         "--pause",
-        "--idle=no",
+        "--idle=yes",
         "--osd-level=0",
         "--cursor-autohide=no",
         "--input-default-bindings=no",
@@ -284,15 +243,24 @@ pub fn probe_sync(core: &Core, path: &Path) -> Result<ProbeData, String> {
         "--sid=no",
     ])
     .arg(format!("--input-ipc-server={pipe}"))
-    .arg("--")
-    .arg(path)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
     hide_console(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("启动 mpv 失败：{e}"))?;
 
-    let res = run_probe(&pipe);
+    // 先连接再加载，短视频也不会错过 file-loaded。由持有子进程的线程处理超时。
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let result = connect_pipe(&pipe, Duration::from_secs(3))
+            .ok_or_else(|| "连接 mpv 控制通道失败".to_string())
+            .and_then(|conn| run_probe(conn, &path));
+        let _ = tx.send(result);
+    });
+    let res = rx
+        .recv_timeout(Duration::from_secs(15))
+        .unwrap_or_else(|_| Err("读取视频信息超时".into()));
     wait_or_kill(&mut child, Duration::from_millis(500));
     res
 }
@@ -316,30 +284,22 @@ pub fn spawn_probe_workers(core: Arc<Core>, rx: tokio::sync::mpsc::UnboundedRece
                 let path = PathBuf::from(&item.path);
                 let core2 = core.clone();
                 let res = tokio::task::spawn_blocking(move || probe_sync(&core2, &path)).await;
-                match res {
-                    Ok(Ok(p)) => {
-                        catalog::set_probe_result(
-                            &core,
-                            id,
-                            p.width,
-                            p.height,
-                            p.duration_ms,
-                            p.v_codec.as_deref(),
-                            p.a_codec.as_deref(),
-                            p.taken_at,
-                            true,
-                        );
-                    }
+                let probe = match res {
+                    Ok(Ok(p)) => Some(p),
                     Ok(Err(e)) => {
                         tracing::warn!("probe failed for {id}: {e}");
-                        catalog::set_probe_result(&core, id, None, None, None, None, None, None, false);
+                        None
                     }
                     Err(e) => {
                         tracing::warn!("probe task failed for {id}: {e}");
                         continue;
                     }
+                };
+                match catalog::set_probe_result(&core.db, &item, probe.as_ref()) {
+                    Ok(true) => core.events.emit(AppEvent::VideoProbed { id }),
+                    Ok(false) => (),
+                    Err(e) => tracing::warn!("could not save probe for {id}: {e}"),
                 }
-                core.events.emit(AppEvent::VideoProbed { id });
             }
         });
     }

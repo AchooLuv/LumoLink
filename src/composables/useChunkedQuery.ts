@@ -15,6 +15,13 @@ export function useChunkedQuery(
   const loadedOnce = ref(false);
   const hasMore = computed(() => items.value.length < total.value);
   let seq = 0;
+  let refreshPending = false;
+
+  function finishQuery(my: number) {
+    if (my !== seq) return;
+    loading.value = false;
+    if (refreshPending) void refreshLoaded();
+  }
 
   function params(offset: number, limit: number): QueryParams {
     return {
@@ -29,6 +36,7 @@ export function useChunkedQuery(
 
   async function loadFirst() {
     const my = ++seq;
+    refreshPending = false;
     loading.value = true;
     try {
       const res = await api.queryItems(params(0, pageSize));
@@ -40,7 +48,7 @@ export function useChunkedQuery(
       console.error(e);
       if (my === seq) loadedOnce.value = true;
     } finally {
-      if (my === seq) loading.value = false;
+      finishQuery(my);
     }
   }
 
@@ -56,11 +64,16 @@ export function useChunkedQuery(
     } catch (e) {
       console.error(e);
     } finally {
-      if (my === seq) loading.value = false;
+      finishQuery(my);
     }
   }
 
   async function refreshLoaded() {
+    if (loading.value) {
+      refreshPending = true;
+      return;
+    }
+    refreshPending = false;
     if (!loadedOnce.value) return;
     if (items.value.length === 0) {
       await loadFirst();
@@ -68,10 +81,11 @@ export function useChunkedQuery(
     }
     const my = ++seq;
     const loadedCount = items.value.length;
+    const query = params(0, pageSize);
     loading.value = true;
     try {
       const refreshed = await fetchLoadedPrefix(loadedCount, pageSize, (offset, limit) =>
-        api.queryItems(params(offset, limit)),
+        api.queryItems({ ...query, offset, limit }), () => my === seq,
       );
       if (my !== seq) return;
       items.value = refreshed.items;
@@ -79,7 +93,7 @@ export function useChunkedQuery(
     } catch (e) {
       console.error(e);
     } finally {
-      if (my === seq) loading.value = false;
+      finishQuery(my);
     }
   }
 

@@ -906,7 +906,9 @@ onBeforeUnmount(() => {
 }
 .counter {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
   gap: 6px;
   height: 34px;
   padding: 0 15px;

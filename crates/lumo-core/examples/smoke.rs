@@ -118,6 +118,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             it.name, it.v_codec, it.a_codec, it.duration_ms, it.probe_state, it.width, it.height
         );
     }
+    assert!(
+        vres.items.iter().all(|item| item.duration_ms.is_some_and(|ms| ms > 0)),
+        "视频库中仍有未读出时长的测试视频"
+    );
     let hevc = vres.items.iter().find(|i| i.name.contains("hevc")).unwrap();
     let vi = video::video_info(&core, hevc).await?;
     println!("hevc info container={} vcodec={} ext_subs={:?}", vi.container, vi.v_codec, video::external_subtitles(std::path::Path::new(&hevc.path)));

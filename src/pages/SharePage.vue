@@ -248,7 +248,7 @@ onMounted(() => void refresh());
             <div v-for="a in accounts" :key="a.id" class="acc-row" :class="{ disabled: !a.enabled }">
               <div class="avatar">{{ a.username.slice(0, 1).toUpperCase() }}</div>
               <div class="acc-main">
-                <div class="acc-name">{{ a.username }}</div>
+                <div class="acc-name" :title="a.username">{{ a.username }}</div>
                 <div class="acc-tags">
                   <span class="tag" :class="a.canWrite ? 'write' : 'read'">{{ a.canWrite ? "读写" : "只读" }}</span>
                   <span v-if="!a.enabled" class="tag off">已停用</span>
@@ -677,6 +677,9 @@ onMounted(() => void refresh());
   background: var(--grad);
 }
 .acc-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   flex: 1;
   min-width: 0;
 }
@@ -689,8 +692,8 @@ onMounted(() => void refresh());
 }
 .acc-tags {
   display: flex;
+  flex: none;
   gap: 5px;
-  margin-top: 3px;
 }
 .tag {
   display: inline-flex;

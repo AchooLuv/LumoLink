@@ -3,6 +3,7 @@
 mod commands;
 mod player;
 mod transfer;
+mod update;
 
 use std::sync::atomic::Ordering;
 
@@ -128,6 +129,7 @@ fn main() {
             app.manage(commands::CloseState::load(&core.db));
             app.manage(player::PlayerState::default());
             app.manage(commands::AppState { core });
+            app.manage(update::UpdateState::default());
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
                 .tooltip("流光 LumoLink")
@@ -215,8 +217,11 @@ fn main() {
             commands::cache_stats,
             commands::clear_cache,
             commands::set_default_depth,
-            commands::check_update,
-            commands::open_url,
+            update::check_update,
+            update::update_status,
+            update::start_update,
+            update::cancel_update,
+            update::install_update,
             commands::open_in_explorer,
             commands::get_close_action,
             commands::set_close_action,

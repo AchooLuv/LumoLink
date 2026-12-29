@@ -14,3 +14,14 @@ test("refreshes every loaded page and drops deleted tail entries", async () => {
   assert.equal(refreshed.total, 700);
   assert.deepEqual(refreshed.items, rows);
 });
+
+test("stops requesting pages after the filter changes during a refresh", async () => {
+  let current = true;
+  const calls: number[] = [];
+  await fetchLoadedPrefix(1200, 200, async (offset, limit) => {
+    calls.push(offset);
+    current = false;
+    return { items: Array.from({ length: limit }, (_, id) => id), total: 1200 };
+  }, () => current);
+  assert.deepEqual(calls, [0]);
+});

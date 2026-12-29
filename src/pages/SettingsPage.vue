@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, formatBytes, type CloseAction, type Root, type Scope, type UpdateInfo } from "../api";
+import { api, formatBytes, type CloseAction, type Root, type Scope } from "../api";
 import { useLibraryStore } from "../stores/library";
 import { copyText, toast } from "../toast";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 import SortSelect from "../components/SortSelect.vue";
+import AppUpdate from "../components/AppUpdate.vue";
 
 const library = useLibraryStore();
 
@@ -26,8 +27,6 @@ const removing = ref(false);
 const clearConfirm = ref(false);
 
 const info = computed(() => library.info);
-const updateInfo = ref<UpdateInfo | null>(null);
-const updateBusy = ref(false);
 const closeAction = ref<CloseAction>("ask");
 const autostart = ref(false);
 const autostartBusy = ref(false);
@@ -91,25 +90,6 @@ const mpvLabel = computed(() => {
   const token = raw.match(/mpv\s+(\S+)/i)?.[1] ?? "";
   return token ? `已就绪 · ${token}` : "已就绪";
 });
-
-async function checkUpdate() {
-  if (updateBusy.value) return;
-  updateBusy.value = true;
-  try {
-    const res = await api.checkUpdate();
-    updateInfo.value = res;
-    if (res.hasUpdate) toast(`发现新版本 v${res.latest}`, "success");
-    else toast(`已是最新版本 v${res.current}`, "success");
-  } catch (e) {
-    toast(String(e), "error");
-  } finally {
-    updateBusy.value = false;
-  }
-}
-
-function openRelease() {
-  if (updateInfo.value?.url) void api.openUrl(updateInfo.value.url);
-}
 
 const sections: { scope: Scope; title: string; icon: string; desc: string }[] = [
   { scope: "image", title: "图片库", icon: "image", desc: "仅扫描图片，含 RAW（NEF / CR2 / ARW 等）" },
@@ -427,17 +407,7 @@ async function doClearCache() {
         <div class="env-grid">
           <div class="env-item">
             <span class="k">版本</span>
-            <span class="v ver-cell">
-              <button class="ver-btn" :disabled="updateBusy" @click="checkUpdate">
-                <span class="num">v{{ info?.version || "0.1.0" }}</span>
-                <span v-if="updateBusy" class="spinner" />
-                <Icon v-else name="refresh" :size="13" />
-              </button>
-              <button v-if="updateInfo?.hasUpdate" class="btn btn-sm btn-primary" @click="openRelease">
-                <Icon name="download" :size="13" /> 更新到 v{{ updateInfo.latest }}
-              </button>
-              <span v-else-if="updateInfo" class="ver-ok">已是最新</span>
-            </span>
+            <AppUpdate :version="info?.version" />
           </div>
           <div class="env-item">
             <span class="k">mpv 播放器</span>
@@ -777,47 +747,6 @@ async function doClearCache() {
 }
 .env-item .v.bad {
   color: var(--warn-text);
-}
-.ver-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow: visible;
-}
-.ver-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 8px;
-  background: var(--surface-tile);
-  border: 1px solid var(--line);
-  color: var(--text-1);
-  font-size: 12.5px;
-  font-weight: 600;
-  transition:
-    background var(--dur-2) var(--ease),
-    border-color var(--dur-2) var(--ease),
-    color var(--dur-2) var(--ease);
-}
-.ver-btn:hover {
-  background: var(--surface-tile-hover);
-  border-color: var(--line-strong);
-  color: var(--accent-1);
-}
-.ver-btn:disabled {
-  opacity: 0.6;
-  pointer-events: none;
-}
-.ver-btn .spinner {
-  width: 12px;
-  height: 12px;
-  border-width: 1.5px;
-}
-.ver-ok {
-  font-size: 11.5px;
-  color: var(--text-3);
 }
 .confirm-text {
   margin: 0;

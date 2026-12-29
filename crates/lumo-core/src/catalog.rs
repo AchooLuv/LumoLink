@@ -10,6 +10,7 @@ use walkdir::WalkDir;
 
 use crate::db::Db;
 use crate::events::AppEvent;
+use crate::video::ProbeData;
 use crate::Core;
 
 pub const PALETTE: [&str; 8] = [
@@ -262,13 +263,14 @@ pub fn update_root_depth(core: &Core, id: i64, depth: i64) -> Result<(), String>
 }
 
 pub fn get_item(core: &Core, id: i64) -> Option<Item> {
-    core.db
-        .with(|conn| {
-            conn.query_row(&format!("{ITEM_SELECT} WHERE i.id = ?1"), [id], map_item)
-                .optional()
-        })
-        .ok()
-        .flatten()
+    get_item_from_db(&core.db, id).ok().flatten()
+}
+
+fn get_item_from_db(db: &Db, id: i64) -> rusqlite::Result<Option<Item>> {
+    db.with(|conn| {
+        conn.query_row(&format!("{ITEM_SELECT} WHERE i.id = ?1"), [id], map_item)
+            .optional()
+    })
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -378,35 +380,32 @@ fn pending_video_ids_in_db(db: &Db, root_id: Option<i64>) -> Vec<i64> {
         .unwrap_or_default()
 }
 
-pub fn set_probe_result(
-    core: &Core,
-    id: i64,
-    width: Option<i64>,
-    height: Option<i64>,
-    duration_ms: Option<i64>,
-    v_codec: Option<&str>,
-    a_codec: Option<&str>,
-    taken_at: Option<i64>,
-    ok: bool,
-) {
-    let state = if ok { 1 } else { 2 };
-    let _ = core.db.with(|conn| {
+pub(crate) fn set_probe_result(
+    db: &Db,
+    item: &Item,
+    probe: Option<&ProbeData>,
+) -> rusqlite::Result<bool> {
+    let state = if probe.is_some() { 1 } else { 2 };
+    db.with(|conn| {
         conn.execute(
             "UPDATE items SET width = COALESCE(?1, width), height = COALESCE(?2, height), duration_ms = ?3,
                     v_codec = ?4, a_codec = ?5, taken_at = COALESCE(taken_at, ?6), probe_state = ?7
-             WHERE id = ?8",
+             WHERE id = ?8 AND size = ?9 AND mtime_ms = ?10 AND kind = 'video' AND probe_state = 0",
             params![
-                width,
-                height,
-                duration_ms,
-                v_codec,
-                a_codec,
-                taken_at,
+                probe.and_then(|p| p.width),
+                probe.and_then(|p| p.height),
+                probe.and_then(|p| p.duration_ms),
+                probe.and_then(|p| p.v_codec.as_deref()),
+                probe.and_then(|p| p.a_codec.as_deref()),
+                probe.and_then(|p| p.taken_at),
                 state,
-                id
+                item.id,
+                item.size,
+                item.mtime_ms
             ],
         )
-    });
+        .map(|updated| updated != 0)
+    })
 }
 
 pub fn retry_failed_probes(core: &Core, root_id: i64) -> Result<(), String> {
@@ -704,8 +703,12 @@ pub fn scan_root_blocking(core: &Arc<Core>, root_id: i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{pending_video_ids_in_db, retry_failed_probes_in_db, unseen_rel_paths};
+    use super::{
+        get_item_from_db, pending_video_ids_in_db, retry_failed_probes_in_db, set_probe_result,
+        unseen_rel_paths,
+    };
     use crate::db::Db;
+    use crate::video::ProbeData;
     use rusqlite::params;
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
@@ -800,5 +803,35 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn probe_completion_requires_the_same_pending_file_version() {
+        let db = Db::open(PathBuf::from(":memory:").as_path()).unwrap();
+        let root_id = add_video_root(&db);
+        let id = db.with(|conn| {
+            conn.execute("INSERT INTO items(root_id, rel_path, kind, size, mtime_ms) VALUES (?1, 'a.mp4', 'video', 100, 1)", [root_id])?;
+            Ok(conn.last_insert_rowid())
+        }).unwrap();
+        let original = get_item_from_db(&db, id).unwrap().unwrap();
+        let probe = ProbeData {
+            duration_ms: Some(12_000),
+            ..Default::default()
+        };
+
+        db.with(|conn| conn.execute("UPDATE items SET size = 200, mtime_ms = 2, probe_state = 0 WHERE id = ?1", [id])).unwrap();
+        assert!(!set_probe_result(&db, &original, Some(&probe)).unwrap());
+        assert!(!set_probe_result(&db, &original, None).unwrap());
+        let replacement = get_item_from_db(&db, id).unwrap().unwrap();
+        assert_eq!((replacement.duration_ms, replacement.probe_state), (None, 0));
+
+        let updated_probe = ProbeData {
+            duration_ms: Some(23_000),
+            ..Default::default()
+        };
+        assert!(set_probe_result(&db, &replacement, Some(&updated_probe)).unwrap());
+        assert!(!set_probe_result(&db, &replacement, Some(&probe)).unwrap());
+        let complete = get_item_from_db(&db, id).unwrap().unwrap();
+        assert_eq!((complete.duration_ms, complete.probe_state), (Some(23_000), 1));
     }
 }

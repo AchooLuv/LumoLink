@@ -68,7 +68,7 @@ watch(previewing, (v) => {
       <span class="dot" :style="{ background: item.rootColor, color: item.rootColor }" />
       <span class="badge-text">{{ item.rootName }}</span>
     </div>
-    <div class="badge dur num">{{ formatDuration(item.durationMs) }}</div>
+    <div v-if="item.durationMs != null && item.durationMs > 0" class="badge dur num">{{ formatDuration(item.durationMs) }}</div>
     <div v-if="previewing && !previewReady && !previewFailed" class="preview-hint">
       <span class="spinner" />
     </div>

@@ -1,5 +1,6 @@
 ﻿param(
   [switch]$Build,
+  [switch]$Release,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Files
 )
@@ -90,6 +91,14 @@ function Set-FileSignature([string]$file) {
 
 if ($Build -and $Files) { throw '构建模式不接受额外的文件路径。' }
 $cert = Resolve-SigningCert
+if ($Release) {
+  $pin = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'update-signer-sha256.txt') -Raw).Trim()
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $fingerprint = [BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-', '')
+  } finally { $sha.Dispose() }
+  if ($fingerprint -ne $pin) { throw '发版证书与应用内更新认可的证书不符。请使用当前发布证书。' }
+}
 Write-Host "签名证书：$($cert.Subject) [$($cert.Thumbprint)]"
 if ($Files) {
   foreach ($file in $Files) { Set-FileSignature $file }
@@ -98,20 +107,20 @@ if ($Files) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $config = Get-Content -LiteralPath "$root\src-tauri\tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-$release = Join-Path $root 'target\release'
+$releaseDir = Join-Path $root 'target\release'
 if ($Build) {
   # 仅为本次构建补充默认安装位置，优先使用 PATH 中已有的工具链。
   if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) { $env:Path += ";$env:USERPROFILE\.cargo\bin" }
   if (-not (Get-Command dlltool.exe -ErrorAction SilentlyContinue)) { $env:Path += ';C:\msys64\ucrt64\bin' }
   $metadata = cargo.exe metadata --no-deps --format-version 1 | ConvertFrom-Json
   if ($LASTEXITCODE -ne 0) { throw '无法读取 Cargo 构建目录。' }
-  $release = Join-Path $metadata.target_directory 'release'
+  $releaseDir = Join-Path $metadata.target_directory 'release'
   $tauri = Join-Path $root 'node_modules\.bin\tauri.cmd'
   & $tauri build --no-bundle --no-sign
   if ($LASTEXITCODE -ne 0) { throw '主程序构建失败。' }
 }
-$exe = Join-Path $release 'lumolink.exe'
-$installer = Join-Path $release "bundle\nsis\$($config.productName)_$($config.version)_x64-setup.exe"
+$exe = Join-Path $releaseDir 'lumolink.exe'
+$installer = Join-Path $releaseDir "bundle\nsis\$($config.productName)_$($config.version)_x64-setup.exe"
 if (-not $Build -and -not (Test-Path -LiteralPath $installer)) { throw "未找到当前版本安装器：$installer" }
 Set-FileSignature $exe
 if ($Build) {

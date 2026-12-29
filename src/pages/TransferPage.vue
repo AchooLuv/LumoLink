@@ -32,26 +32,47 @@ let active = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 let stopListening: UnlistenFn | undefined;
 let generation = 0;
-let request = 0;
+let refreshing: Promise<void> | undefined;
+let refreshPending = false;
+let reportRefreshError = false;
 
 watch(devices, (list) => {
   if (!list.some((device) => device.id === selected.value)) selected.value = list[0]?.id ?? "";
 });
 
-async function refresh(showError = false) {
-  const id = ++request;
+function refresh(showError = false) {
+  if (!active) return;
+  refreshPending = true;
+  reportRefreshError ||= showError;
+  return refreshing ??= drainRefreshes();
+}
+
+async function drainRefreshes() {
+  try {
+    do {
+      refreshPending = false;
+      const showError = reportRefreshError;
+      reportRefreshError = false;
+      await refreshSnapshot(generation, showError);
+    } while (active && refreshPending);
+  } finally {
+    refreshing = undefined;
+  }
+}
+
+async function refreshSnapshot(activation: number, showError: boolean) {
   try {
     const [list, items, directory, status] = await Promise.all([
       invoke<Device[]>("transfer_devices"), invoke<Transfer[]>("transfer_records"),
       invoke<string>("transfer_receive_dir"), api.davStatus(),
     ]);
-    if (!active || id !== request) return;
+    if (!active || activation !== generation) return;
     devices.value = list;
     records.value = items;
     folder.value = directory;
     running.value = status.running;
   } catch (e) {
-    if (showError && active) toast(String(e), "error");
+    if (showError && active && activation === generation) toast(String(e), "error");
   }
 }
 
@@ -70,17 +91,19 @@ onActivated(async () => {
   }, 5000);
   try {
     const unlisten = await onAppEvent((event) => {
-      if (!active) return;
+      if (!active || activation !== generation) return;
       if (event.type === "transferDevicePaired") closePair();
       if (event.type === "transferChanged" || event.type === "transferDevicePaired") void refresh();
     });
     if (activation === generation) stopListening = unlisten;
     else unlisten();
-  } catch (e) { if (active) toast(String(e), "error"); }
+  } catch (e) { if (active && activation === generation) toast(String(e), "error"); }
 });
 onDeactivated(() => {
   active = false;
   ++generation;
+  refreshPending = false;
+  reportRefreshError = false;
   clearInterval(timer);
   stopListening?.();
   stopListening = undefined;
