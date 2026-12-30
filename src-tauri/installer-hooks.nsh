@@ -1,0 +1,1 @@
+SetCompressorDictSize 64

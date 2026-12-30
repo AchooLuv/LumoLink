@@ -56,7 +56,10 @@
       "bin/*"
     ],
     "windows": {
-      "signCommand": null
+      "signCommand": null,
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
     },
     "icon": [
       "icons/32x32.png",
