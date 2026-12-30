@@ -82,44 +82,46 @@ onUnmounted(() => clearTimeout(timer));
     </button>
   </div>
 
-  <Modal v-if="visible && release" :title="'更新到 v' + release.latest" :width="500" @close="visible = false">
-    <div class="update-meta">
-      <span>当前版本 v{{ release.current }}</span>
-      <span v-if="release.asset">{{ formatBytes(release.asset.size) }}</span>
-    </div>
-    <section class="release-notes" aria-label="更新内容">{{ release.notes || '此版本暂无更新说明。' }}</section>
-    <div v-if="status.phase === 'downloading'" class="download-progress">
-      <progress :value="status.received" :max="status.total" aria-label="下载进度" />
-      <span>{{ formatBytes(status.received) }} / {{ formatBytes(status.total) }}</span>
-    </div>
-    <p v-else-if="status.phase === 'cancelling'" class="update-meta">正在取消下载。</p>
-    <p v-else-if="status.phase === 'ready'" class="update-meta">下载完成。安装时流光会退出。</p>
-    <p v-else-if="status.phase === 'installing'" class="update-meta">正在校验并打开安装器。</p>
-    <p v-else-if="status.phase === 'failed'" class="update-error">{{ status.message }}</p>
-    <p v-else-if="!release.asset" class="update-error">此版本没有可校验的 Windows x64 安装包。</p>
-    <p v-if="busy" class="update-meta">关闭弹窗或最小化到托盘后可继续下载。退出流光会中止下载。</p>
-    <template #footer>
-      <template v-if="busy">
-        <button class="btn" :disabled="pending || status.phase === 'cancelling'" @click="run(api.cancelUpdate)">取消下载</button>
-        <button class="btn btn-primary" @click="visible = false">后台下载</button>
+  <Teleport v-if="visible && release" to="body">
+    <Modal :title="'更新到 v' + release.latest" :width="500" @close="visible = false">
+      <div class="update-meta">
+        <span>当前版本 v{{ release.current }}</span>
+        <span v-if="release.asset">{{ formatBytes(release.asset.size) }}</span>
+      </div>
+      <section class="release-notes" aria-label="更新内容">{{ release.notes || '此版本暂无更新说明。' }}</section>
+      <div v-if="status.phase === 'downloading'" class="download-progress">
+        <progress :value="status.received" :max="status.total" aria-label="下载进度" />
+        <span>{{ formatBytes(status.received) }} / {{ formatBytes(status.total) }}</span>
+      </div>
+      <p v-else-if="status.phase === 'cancelling'" class="update-meta">正在取消下载。</p>
+      <p v-else-if="status.phase === 'ready'" class="update-meta">下载完成。安装时流光会退出。</p>
+      <p v-else-if="status.phase === 'installing'" class="update-meta">正在校验并打开安装器。</p>
+      <p v-else-if="status.phase === 'failed'" class="update-error">{{ status.message }}</p>
+      <p v-else-if="!release.asset" class="update-error">此版本没有可校验的 Windows x64 安装包。</p>
+      <p v-if="busy" class="update-meta">关闭弹窗或最小化到托盘后可继续下载。退出流光会中止下载。</p>
+      <template #footer>
+        <template v-if="busy">
+          <button class="btn" :disabled="pending || status.phase === 'cancelling'" @click="run(api.cancelUpdate)">取消下载</button>
+          <button class="btn btn-primary" @click="visible = false">后台下载</button>
+        </template>
+        <template v-else>
+          <button class="btn" @click="visible = false">稍后</button>
+          <button v-if="status.phase === 'ready'" class="btn btn-primary" :disabled="pending" @click="run(api.installUpdate)">立即安装</button>
+          <button v-else-if="release.asset && status.phase !== 'installing'" class="btn btn-primary"
+            :disabled="pending" @click="run(api.startUpdate)">{{ status.phase === 'failed' ? '重新下载' : '下载更新' }}</button>
+          <button v-else-if="!release.asset" class="btn btn-primary" :disabled="checking" @click="showUpdate(true)">
+            {{ checking ? '正在检查' : '重新检查' }}
+          </button>
+        </template>
       </template>
-      <template v-else>
-        <button class="btn" @click="visible = false">稍后</button>
-        <button v-if="status.phase === 'ready'" class="btn btn-primary" :disabled="pending" @click="run(api.installUpdate)">立即安装</button>
-        <button v-else-if="release.asset && status.phase !== 'installing'" class="btn btn-primary"
-          :disabled="pending" @click="run(api.startUpdate)">{{ status.phase === 'failed' ? '重新下载' : '下载更新' }}</button>
-        <button v-else-if="!release.asset" class="btn btn-primary" :disabled="checking" @click="showUpdate(true)">
-          {{ checking ? '正在检查' : '重新检查' }}
-        </button>
-      </template>
-    </template>
-  </Modal>
+    </Modal>
+  </Teleport>
 </template>
 
 <style scoped>
 .update-entry, .update-meta { display: flex; align-items: center; gap: 12px; }
 .update-meta, .download-progress { color: var(--text-2); font-size: 12px; margin: 0; }
-.update-error { color: var(--danger); margin: 0; font-size: 13px; }
+.update-error { overflow-wrap: anywhere; color: var(--danger); margin: 0; font-size: 13px; }
 .release-notes {
   max-height: 240px;
   overflow: auto;
