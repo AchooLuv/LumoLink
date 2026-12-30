@@ -336,6 +336,15 @@ pub async fn set_default_depth(state: State<'_, AppState>, depth: i64) -> Result
 }
 
 #[tauri::command]
+pub async fn open_project_home() -> Result<(), String> {
+    #[cfg(windows)]
+    if crate::shell_open(format!("https://github.com/{}", lumo_core::update::REPO).as_ref()) {
+        return Ok(());
+    }
+    Err("无法打开项目主页，请检查默认浏览器设置".into())
+}
+
+#[tauri::command]
 pub async fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {

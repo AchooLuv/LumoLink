@@ -196,10 +196,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, UpdateState>) -> Re
 
 #[cfg(windows)]
 fn launch_installer(path: &Path, asset: &Asset) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
     let file = std::fs::File::open(path).map_err(|e| format!("无法读取安装包：{e}"))?;
     asset.verify_reader(file)?;
@@ -228,19 +225,8 @@ fn launch_installer(path: &Path, asset: &Asset) -> Result<(), String> {
     if !verified.status.success() {
         return Err("安装包签名与正式发布证书不符".into());
     }
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // Let Windows handle installers that need elevation and show its normal security prompts.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(path.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result.0 as isize <= 32 {
+    if !crate::shell_open(path.as_os_str()) {
         return Err("未能打开 Windows 安装器，可重试安装".into());
     }
     Ok(())

@@ -31,6 +31,14 @@ const closeAction = ref<CloseAction>("ask");
 const autostart = ref(false);
 const autostartBusy = ref(false);
 
+async function openProjectHome() {
+  try {
+    await api.openProjectHome();
+  } catch (e) {
+    toast(String(e), "error");
+  }
+}
+
 async function loadAutostart() {
   try {
     autostart.value = await api.getAutostart();
@@ -399,10 +407,13 @@ async function doClearCache() {
           <div class="head-left">
             <div class="head-ic"><Icon name="info" :size="18" /></div>
             <div>
-              <h3>运行环境</h3>
+              <h3>关于</h3>
               <p>版本、依赖与数据目录</p>
             </div>
           </div>
+          <button class="btn btn-sm" @click="openProjectHome">
+            <Icon name="github" :size="16" /> 项目主页 <Icon name="external" :size="14" />
+          </button>
         </header>
         <div class="env-grid">
           <div class="env-item">

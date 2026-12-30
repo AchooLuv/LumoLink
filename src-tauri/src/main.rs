@@ -11,6 +11,24 @@ use lumo_core::Core;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
+#[cfg(windows)]
+fn shell_open(target: &std::ffi::OsStr) -> bool {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(target),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result.0 as isize > 32
+}
+
 fn show_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -223,6 +241,7 @@ fn main() {
             update::cancel_update,
             update::install_update,
             commands::open_in_explorer,
+            commands::open_project_home,
             commands::get_close_action,
             commands::set_close_action,
             commands::get_autostart,

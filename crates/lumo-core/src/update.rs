@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::oneshot};
 
-const REPO: &str = "AchooLuv/LumoLink";
+pub const REPO: &str = "AchooLuv/LumoLink";
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]

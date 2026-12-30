@@ -190,6 +190,7 @@ export const api = {
   cancelUpdate: () => invoke<void>("cancel_update"),
   installUpdate: () => invoke<void>("install_update"),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
+  openProjectHome: () => invoke<void>("open_project_home"),
   getCloseAction: () => invoke<CloseAction>("get_close_action"),
   setCloseAction: (action: CloseAction) => invoke<CloseAction>("set_close_action", { action }),
   getAutostart: () => invoke<boolean>("get_autostart"),
