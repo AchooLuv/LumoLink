@@ -27,6 +27,7 @@ const icons: Record<string, string> = {
   restore:
     '<rect x="4" y="8" width="12" height="12" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8h.01"/>',
+  "list-video": '<path d="M3 5h18M3 12h9M3 19h9M16 10l6 4.5-6 4.5z"/>',
   palette:
     '<path d="M12 3a9 9 0 1 0 0 18h1.4a2.4 2.4 0 0 0 0-4.8H12a2 2 0 0 1 0-4h4.6A4.4 4.4 0 0 0 12 3z"/><circle cx="7.8" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="9.8" cy="7.8" r="1" fill="currentColor" stroke="none"/><circle cx="14.2" cy="7.6" r="1" fill="currentColor" stroke="none"/>',
   pipette:

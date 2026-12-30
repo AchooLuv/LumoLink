@@ -40,7 +40,7 @@ const bufferedRatio = ref(0);
 const volume = ref(0.9);
 const muted = ref(false);
 const rate = ref(1);
-const tab = ref<"list" | "info">("list");
+const panel = ref<"list" | "info" | null>(null);
 
 const controlsVisible = ref(true);
 const speedMenu = ref(false);
@@ -52,7 +52,6 @@ const subDelay = ref(0);
 
 const dragging = ref(false);
 const dragRatio = ref(0);
-const fullscreen = ref(false);
 
 let playerActive = false;
 let hideTimer = 0;
@@ -95,9 +94,15 @@ function fmtTime(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function togglePanel(name: "list" | "info") {
+  panel.value = panel.value === name ? null : name;
+  showControls();
+}
+
 function showControls() {
   controlsVisible.value = true;
   window.clearTimeout(hideTimer);
+  if (panel.value) return;
   hideTimer = window.setTimeout(() => {
     if (playing.value && !speedMenu.value && !subMenu.value && !dragging.value) {
       controlsVisible.value = false;
@@ -333,7 +338,6 @@ function toggleFullscreen() {
 }
 
 function onFullscreenChange() {
-  fullscreen.value = !!document.fullscreenElement;
   scheduleSync();
   window.setTimeout(syncRect, 150);
 }
@@ -432,6 +436,7 @@ async function loadCurrentNow(item: Item, seq: number) {
       return;
     }
     playerActive = true;
+    scheduleSync();
   } catch (e) {
     if (!closingFlag && seq === loadSeq) await playerFail("视频播放失败：" + String(e));
   }
@@ -477,10 +482,9 @@ async function close() {
   emit("close");
 }
 
-watch(current, async () => {
-  await nextTick();
-  listEl.value?.querySelector(".active")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-});
+watch([panel, currentIndex], () => {
+  listEl.value?.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+}, { flush: "post" });
 
 watch(playing, (v) => {
   if (v) showControls();
@@ -526,7 +530,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="overlayEl" class="player" @mousemove="showControls">
+  <div ref="overlayEl" class="player" @mousemove="showControls" @animationend.self="syncRect">
     <div class="p-backdrop" :style="{ backgroundImage: `url(${thumbUrl(current, 480)})` }" />
     <div class="p-veil" />
 
@@ -544,6 +548,16 @@ onBeforeUnmount(() => {
         <span class="tag mpv">MPV 原生解码</span>
         <span v-if="info?.vCodec" class="tag mono">{{ info.vCodec.toUpperCase() }}</span>
       </div>
+      <button
+        class="icon-btn"
+        :class="{ active: panel === 'info' }"
+        title="视频信息"
+        aria-label="视频信息"
+        :aria-expanded="panel === 'info'"
+        @click="togglePanel('info')"
+      >
+        <Icon name="info" :size="18" />
+      </button>
     </header>
 
     <div class="p-main">
@@ -554,13 +568,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <aside class="p-side">
-        <div class="side-tabs">
-          <button :class="{ active: tab === 'list' }" @click="tab = 'list'">列表 <span class="cnt">{{ playlist.length }}</span></button>
-          <button :class="{ active: tab === 'info' }" @click="tab = 'info'">信息</button>
+      <aside v-if="panel" class="p-side">
+        <div class="side-title">
+          {{ panel === 'list' ? '播放列表' : '视频信息' }}
+          <span v-if="panel === 'list'" class="cnt">{{ playlist.length }}</span>
         </div>
 
-        <div v-if="tab === 'list'" ref="listEl" class="playlist">
+        <div v-if="panel === 'list'" ref="listEl" class="playlist">
           <button
             v-for="(p, i) in playlist"
             :key="p.id"
@@ -637,6 +651,16 @@ onBeforeUnmount(() => {
             :style="{ '--fill': (muted ? 0 : volume) * 100 + '%' }"
           />
         </div>
+        <button
+          class="cbtn"
+          :class="{ on: panel === 'list' }"
+          title="播放列表"
+          aria-label="播放列表"
+          :aria-expanded="panel === 'list'"
+          @click="togglePanel('list')"
+        >
+          <Icon name="list-video" :size="19" />
+        </button>
         <div class="menu-wrap">
           <button class="cbtn wide" :class="{ on: speedMenu }" @click="speedMenu = !speedMenu; subMenu = false">
             <Icon name="speed" :size="17" />
@@ -767,6 +791,15 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   backdrop-filter: blur(16px);
 }
+.p-top .icon-btn:hover {
+  background: var(--float-btn-bg-hover);
+}
+.p-top .icon-btn.active {
+  color: var(--on-grad);
+  background: var(--grad);
+  border-color: transparent;
+  box-shadow: 0 4px 20px rgba(139, 92, 246, 0.45);
+}
 .p-title {
   display: flex;
   flex-direction: column;
@@ -861,36 +894,18 @@ onBeforeUnmount(() => {
   overflow: hidden;
   z-index: 4;
 }
-.side-tabs {
+.side-title {
   flex: none;
   display: flex;
-  gap: 4px;
-  padding: 10px 10px 8px;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
   border-bottom: 1px solid var(--line);
 }
-.side-tabs button {
-  flex: 1;
-  height: 30px;
-  border-radius: 9px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  transition: all var(--dur-2) var(--ease);
-}
-.side-tabs button:hover {
-  color: var(--text-1);
-  background: var(--surface-tile);
-}
-.side-tabs button.active {
-  color: var(--text-1);
-  background: var(--surface-strong);
-  box-shadow: var(--seg-shadow);
-}
-.side-tabs .cnt {
+.side-title .cnt {
   font-size: 10.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
