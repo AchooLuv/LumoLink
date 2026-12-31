@@ -76,3 +76,7 @@ Windows 端可在侧栏切换深浅主题，标题栏、任务栏和托盘图标
 Windows 和 Android 都可在设置中检查更新、查看更新内容并下载安装。
 
 [开发与构建](docs/BUILD.md) · [MIT 许可证](LICENSE) · [海报素材来源](docs/posters/credits.md)
+
+## 友情链接
+
+[LINUX DO](https://linux.do/)
