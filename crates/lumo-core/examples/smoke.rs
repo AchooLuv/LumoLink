@@ -189,6 +189,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("--- DAV traversal ---\n{}", curl(&["-s", "-o", "/dev/null", "-w", "%{http_code}", "-u", "tester:pass123", "http://127.0.0.1:5180/Photos/..%2f..%2fWindows/win.ini"]));
     tokio::time::sleep(Duration::from_millis(800)).await;
     println!("dav dir removed: {}", !std::path::Path::new(&format!("{photos}/dav-dir")).exists());
-    core.dav.stop();
+    core.dav.stop().await;
     Ok(())
 }

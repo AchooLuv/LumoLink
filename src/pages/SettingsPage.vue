@@ -8,6 +8,7 @@ import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 import SortSelect from "../components/SortSelect.vue";
 import AppUpdate from "../components/AppUpdate.vue";
+import ScreenshotSettings from "../components/ScreenshotSettings.vue";
 
 const library = useLibraryStore();
 
@@ -402,6 +403,8 @@ async function doClearCache() {
         </section>
       </div>
 
+      <ScreenshotSettings />
+
       <section class="card">
         <header class="card-head">
           <div class="head-left">
@@ -487,13 +490,13 @@ async function doClearCache() {
 }
 .lib-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   align-items: start;
 }
 .two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   align-items: stretch;
 }
@@ -504,6 +507,7 @@ async function doClearCache() {
   }
 }
 .card {
+  min-width: 0;
   border-radius: 20px;
   background: var(--surface-card);
   border: 1px solid var(--line);
@@ -721,7 +725,7 @@ async function doClearCache() {
 }
 .env-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 22px;
 }
 @media (max-width: 860px) {

@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, formatBytes, formatDuration, thumbUrl, type Item, type VideoInfo } from "../api";
 import Icon from "./Icon.vue";
+import { invoke } from "@tauri-apps/api/core";
+import { toast } from "../toast";
 
 interface SubTrack {
   id: number;
@@ -18,8 +20,6 @@ const props = defineProps<{
   search: string;
 }>();
 const emit = defineEmits<{ (e: "close"): void }>();
-
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 
 const overlayEl = ref<HTMLElement | null>(null);
 const stageEl = ref<HTMLElement | null>(null);
@@ -209,12 +209,6 @@ function nudgeDelay(d: number) {
   cmd(["set_property", "sub-delay", subDelay.value]);
 }
 
-function subLabel(t: SubTrack, i: number): string {
-  if (t.title) return t.title;
-  if (t.lang) return t.lang;
-  return t.external ? `外挂字幕 ${i + 1}` : `内嵌字幕 ${i + 1}`;
-}
-
 /* ---------- 播放器事件 ---------- */
 
 function onMpvEvent(ev: any) {
@@ -345,6 +339,22 @@ function onFullscreenChange() {
 function closeMenus() {
   speedMenu.value = false;
   subMenu.value = false;
+  void invoke("player_menu_hide");
+}
+
+async function openMenu(kind: "speed" | "subtitle", event: MouseEvent) {
+  const opening = kind === "speed" ? !speedMenu.value : !subMenu.value;
+  if (!opening) { closeMenus(); return; }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  try {
+    await invoke("player_menu_open", {
+      anchor: { x: rect.x, y: rect.y, width: rect.width },
+      payload: { kind, rate: rate.value, selected: subKey.value, delay: subDelay.value, tracks: subTracks.value },
+    });
+    speedMenu.value = kind === "speed";
+    subMenu.value = kind === "subtitle";
+    showControls();
+  } catch (error) { toast(String(error), "error"); }
 }
 
 /* ---------- 键盘 ---------- */
@@ -409,6 +419,7 @@ async function loadPlaylist() {
 async function loadCurrentNow(item: Item, seq: number) {
   if (closingFlag || seq !== loadSeq) return;
   const id = item.id;
+  closeMenus();
   current.value = item;
   info.value = null;
   infoLoading.value = true;
@@ -453,6 +464,7 @@ function loadCurrent(item: Item): Promise<void> {
 
 function detachPlayer() {
   closingFlag = true;
+  closeMenus();
   window.clearTimeout(hideTimer);
   window.clearTimeout(syncTimer);
   window.removeEventListener("keydown", onKey);
@@ -504,6 +516,13 @@ onMounted(async () => {
     listen("mpv-mouse", showControls),
     listen("mpv-click", togglePlay),
     listen("mpv-dblclick", toggleFullscreen),
+    listen("player-menu-closed", () => { speedMenu.value = false; subMenu.value = false; showControls(); }),
+    listen<{ action: string; value: number }>("player-menu-select", ({ payload }) => {
+      if (payload.action === "speed") setRate(payload.value);
+      else if (payload.action === "subtitle") selectSub(payload.value);
+      else if (payload.action === "delay") nudgeDelay(payload.value);
+      showControls();
+    }),
   ].map(async (pending) => {
     const unlisten = await pending;
     if (closingFlag) unlisten();
@@ -661,71 +680,19 @@ onBeforeUnmount(() => {
         >
           <Icon name="list-video" :size="19" />
         </button>
-        <div class="menu-wrap">
-          <button class="cbtn wide" :class="{ on: speedMenu }" @click="speedMenu = !speedMenu; subMenu = false">
-            <Icon name="speed" :size="17" />
-            <span class="num">{{ rate }}×</span>
-          </button>
-          <Transition name="pop">
-            <div v-if="speedMenu" class="popover">
-              <div class="pop-title">播放倍速</div>
-              <button
-                v-for="s in SPEEDS"
-                :key="s"
-                class="pop-item"
-                :class="{ active: rate === s }"
-                @click="setRate(s)"
-              >
-                <span class="num">{{ s }}×</span>
-                <Icon v-if="rate === s" name="check" :size="14" />
-              </button>
-            </div>
-          </Transition>
-        </div>
-        <div class="menu-wrap">
-          <button
-            class="cbtn wide"
-            :class="{ on: subMenu || !!subKey }"
-            @click="subMenu = !subMenu; speedMenu = false"
-          >
-            <Icon name="subtitles" :size="18" />
-          </button>
-          <Transition name="pop">
-            <div v-if="subMenu" class="popover sub-pop">
-              <div class="pop-title">字幕</div>
-              <button class="pop-item" :class="{ active: !subKey }" @click="selectSub(0)">
-                <span>关闭</span>
-                <Icon v-if="!subKey" name="check" :size="14" />
-              </button>
-              <button
-                v-for="(t, i) in subTracks"
-                :key="t.id"
-                class="pop-item"
-                :class="{ active: subKey === t.id }"
-                @click="selectSub(t.id)"
-              >
-                <span>{{ subLabel(t, i) }}</span>
-                <Icon v-if="subKey === t.id" name="check" :size="14" />
-              </button>
-              <div v-if="!subTracks.length" class="pop-empty">未找到字幕</div>
-              <template v-if="subKey">
-                <div class="pop-title delay-title">字幕延迟</div>
-                <div class="delay-row">
-                  <button class="btn btn-sm" @click="nudgeDelay(-0.5)">−0.5s</button>
-                  <span class="num delay-val">{{ subDelay > 0 ? "+" : "" }}{{ subDelay.toFixed(1) }}s</span>
-                  <button class="btn btn-sm" @click="nudgeDelay(0.5)">+0.5s</button>
-                </div>
-              </template>
-            </div>
-          </Transition>
-        </div>
+        <button class="cbtn wide" :class="{ on: speedMenu }" :aria-expanded="speedMenu" aria-label="播放倍速" @click="openMenu('speed', $event)">
+          <Icon name="speed" :size="17" /><span class="num">{{ rate }}×</span>
+        </button>
+        <button class="cbtn wide" :class="{ on: subMenu || !!subKey }" :aria-expanded="subMenu" aria-label="字幕" @click="openMenu('subtitle', $event)">
+          <Icon name="subtitles" :size="18" />
+        </button>
         <button class="cbtn" @click="toggleFullscreen">
           <Icon name="fullscreen" :size="18" />
         </button>
       </div>
     </footer>
 
-    <div v-if="speedMenu || subMenu" class="menu-mask" @click="closeMenus" />
+
   </div>
 </template>
 
@@ -1148,97 +1115,5 @@ onBeforeUnmount(() => {
 }
 .vol input {
   width: 78px;
-}
-.menu-wrap {
-  position: relative;
-}
-.popover {
-  position: absolute;
-  bottom: 46px;
-  right: 0;
-  min-width: 150px;
-  padding: 7px;
-  border-radius: 14px;
-  background: var(--menu-bg);
-  backdrop-filter: blur(26px);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-2);
-  z-index: 20;
-}
-.sub-pop {
-  min-width: 210px;
-  max-height: 360px;
-  overflow-y: auto;
-}
-.pop-title {
-  padding: 5px 9px 6px;
-  font-size: 10.5px;
-  letter-spacing: 0.1em;
-  color: var(--text-3);
-  text-transform: uppercase;
-}
-.pop-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: var(--text-2);
-  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
-}
-.pop-item:hover {
-  background: var(--surface-hover);
-  color: var(--text-1);
-}
-.pop-item.active {
-  color: var(--accent-1);
-  background: var(--tag-read-bg);
-}
-.pop-empty {
-  padding: 6px 9px 8px;
-  font-size: 11.5px;
-  color: var(--text-3);
-  max-width: 220px;
-  line-height: 1.6;
-}
-.delay-title {
-  margin-top: 4px;
-  border-top: 1px solid var(--line);
-  padding-top: 9px;
-}
-.delay-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 4px 4px;
-}
-.delay-row .btn {
-  padding: 0 9px;
-}
-.delay-val {
-  font-size: 12px;
-  color: var(--text-1);
-  min-width: 44px;
-  text-align: center;
-}
-.pop-enter-active,
-.pop-leave-active {
-  transition: opacity 160ms var(--ease), transform 160ms var(--ease);
-  transform-origin: bottom right;
-}
-.pop-enter-from,
-.pop-leave-to {
-  opacity: 0;
-  transform: translateY(6px) scale(0.96);
-}
-.menu-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 5;
 }
 </style>

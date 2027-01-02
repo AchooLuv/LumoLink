@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { ScreenshotConfig } from "./screenshotActions";
 import Icon from "./components/Icon.vue";
+const screenshotEnabled = ref(false);
+let unlisten: UnlistenFn | undefined;
+async function syncScreenshot() {
+  screenshotEnabled.value = (await invoke<ScreenshotConfig>("screenshot_config")).enabled;
+}
 
 function syncTheme() {
   document.documentElement.dataset.theme =
@@ -16,15 +23,23 @@ function onKey(e: KeyboardEvent) {
   if (e.key === "Escape") void invoke("hide_tray_menu");
 }
 
-onMounted(() => {
+async function capture() {
+  await invoke("hide_tray_menu");
+  await invoke("screenshot_start");
+}
+
+onMounted(async () => {
   document.documentElement.classList.add("tray-window");
   syncTheme();
   window.addEventListener("storage", syncTheme);
   window.addEventListener("focus", syncTheme);
   window.addEventListener("keydown", onKey);
+  unlisten = await listen<ScreenshotConfig>("screenshot-config-changed", e => { screenshotEnabled.value = e.payload.enabled; });
+  await syncScreenshot();
 });
 
 onBeforeUnmount(() => {
+  unlisten?.();
   window.removeEventListener("storage", syncTheme);
   window.removeEventListener("focus", syncTheme);
   window.removeEventListener("keydown", onKey);
@@ -37,6 +52,11 @@ onBeforeUnmount(() => {
       <button class="tray-item" @click="act('show')">
         <Icon name="monitor" :size="15" />
         <span>显示主窗口</span>
+      </button>
+      <div class="tray-sep" />
+      <button class="tray-item" :disabled="!screenshotEnabled" :title="screenshotEnabled ? '截图' : '请先在设置中开启截图与贴图'" @click="capture">
+        <Icon name="crop" :size="15" />
+        <span>截图</span>
       </button>
       <div class="tray-sep" />
       <button class="tray-item danger" @click="act('quit')">

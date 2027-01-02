@@ -146,7 +146,10 @@ pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
 }
 
 #[tauri::command]
-pub async fn list_roots(state: State<'_, AppState>, scope: String) -> Result<Vec<catalog::Root>, String> {
+pub async fn list_roots(
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<Vec<catalog::Root>, String> {
     catalog::list_roots(&state.core, &scope)
 }
 
@@ -173,7 +176,11 @@ pub async fn remove_root(state: State<'_, AppState>, id: i64) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn update_root_depth(state: State<'_, AppState>, id: i64, depth: i64) -> Result<(), String> {
+pub async fn update_root_depth(
+    state: State<'_, AppState>,
+    id: i64,
+    depth: i64,
+) -> Result<(), String> {
     catalog::update_root_depth(&state.core, id, depth)?;
     state.core.trigger_scan(id);
     Ok(())
@@ -201,7 +208,10 @@ pub async fn query_items(
 }
 
 #[tauri::command]
-pub async fn get_image_detail(state: State<'_, AppState>, id: i64) -> Result<media::ImageDetail, String> {
+pub async fn get_image_detail(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<media::ImageDetail, String> {
     let core = state.core.clone();
     tokio::task::spawn_blocking(move || media::image_detail(&core, id))
         .await
@@ -209,7 +219,10 @@ pub async fn get_image_detail(state: State<'_, AppState>, id: i64) -> Result<med
 }
 
 #[tauri::command]
-pub async fn list_recipes(state: State<'_, AppState>, refresh: bool) -> Result<Vec<recipe::Recipe>, String> {
+pub async fn list_recipes(
+    state: State<'_, AppState>,
+    refresh: bool,
+) -> Result<Vec<recipe::Recipe>, String> {
     recipe::list_recipes(&state.core, refresh).await
 }
 
@@ -232,9 +245,13 @@ pub async fn export_recipe_image(
     let bytes = recipe::export_bytes(&state.core, id, &recipe_id, strength).await?;
     let path = std::path::PathBuf::from(&dest);
     if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
     }
-    tokio::fs::write(&path, bytes).await.map_err(|e| format!("写入失败：{e}"))
+    tokio::fs::write(&path, bytes)
+        .await
+        .map_err(|e| format!("写入失败：{e}"))
 }
 
 #[tauri::command]
@@ -256,7 +273,10 @@ pub async fn dav_status(state: State<'_, AppState>) -> Result<dav::DavStatus, St
 }
 
 #[tauri::command]
-pub async fn dav_start(state: State<'_, AppState>, port: Option<u16>) -> Result<dav::DavStatus, String> {
+pub async fn dav_start(
+    state: State<'_, AppState>,
+    port: Option<u16>,
+) -> Result<dav::DavStatus, String> {
     let port = port.unwrap_or_else(|| {
         accounts::get_setting(&state.core.db, "davPort")
             .and_then(|v| v.parse().ok())
@@ -273,7 +293,7 @@ pub async fn dav_start(state: State<'_, AppState>, port: Option<u16>) -> Result<
 
 #[tauri::command]
 pub async fn dav_stop(state: State<'_, AppState>) -> Result<dav::DavStatus, String> {
-    state.core.dav.stop();
+    state.core.dav.stop().await;
     let _ = accounts::set_setting(&state.core.db, "davEnabled", "0");
     Ok(dav::status(&state.core.dav))
 }
@@ -292,13 +312,23 @@ pub async fn save_account(
     can_write: bool,
     enabled: bool,
 ) -> Result<Vec<accounts::Account>, String> {
-    let list = accounts::save_account(&state.core.db, id, &username, password.as_deref(), can_write, enabled)?;
+    let list = accounts::save_account(
+        &state.core.db,
+        id,
+        &username,
+        password.as_deref(),
+        can_write,
+        enabled,
+    )?;
     state.core.dav.invalidate_auth();
     Ok(list)
 }
 
 #[tauri::command]
-pub async fn delete_account(state: State<'_, AppState>, id: i64) -> Result<Vec<accounts::Account>, String> {
+pub async fn delete_account(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<accounts::Account>, String> {
     let list = accounts::delete_account(&state.core.db, id)?;
     state.core.dav.invalidate_auth();
     Ok(list)
@@ -331,7 +361,8 @@ pub async fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
 #[tauri::command]
 pub async fn set_default_depth(state: State<'_, AppState>, depth: i64) -> Result<i64, String> {
     let depth = depth.clamp(1, 10);
-    accounts::set_setting(&state.core.db, "defaultDepth", &depth.to_string()).map_err(|e| e.to_string())?;
+    accounts::set_setting(&state.core.db, "defaultDepth", &depth.to_string())
+        .map_err(|e| e.to_string())?;
     Ok(depth)
 }
 
@@ -370,7 +401,9 @@ pub fn tray_action(app: AppHandle, action: String) {
             }
         }
         "quit" => {
-            app.state::<CloseState>().quitting.store(true, Ordering::SeqCst);
+            app.state::<CloseState>()
+                .quitting
+                .store(true, Ordering::SeqCst);
             crate::player::shutdown(&app);
             app.exit(0);
         }

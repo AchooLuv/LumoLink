@@ -339,7 +339,12 @@ struct Registration {
 }
 
 fn device_name(value: &str) -> String {
-    value.trim().chars().filter(|c| !c.is_control()).take(60).collect()
+    value
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect()
 }
 
 async fn register(
@@ -348,7 +353,13 @@ async fn register(
     Json(body): Json<Registration>,
 ) -> Result<StatusCode, HttpError> {
     let name = device_name(&body.name);
-    if name.is_empty() || body.token.len() != 64 || !body.token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if name.is_empty()
+        || body.token.len() != 64
+        || !body
+            .token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(BAD);
     }
     let Some((account, _)) = crate::dav::authenticated_account(&core, &headers).await else {
@@ -378,11 +389,17 @@ async fn register(
     }).map_err(|_| INTERNAL)?;
     match created {
         Some(true) => {
-            core.events.emit(AppEvent::TransferDevicePaired { id, name });
+            core.events
+                .emit(AppEvent::TransferDevicePaired { id, name });
             changed(&core);
         }
         Some(false) => (),
-        None => return Err((StatusCode::FORBIDDEN, "Device registration revoked or unavailable")),
+        None => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Device registration revoked or unavailable",
+            ))
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -870,7 +887,7 @@ mod tests {
     }
 
     async fn stop_test_server(dir: PathBuf, core: Arc<Core>, client: reqwest::Client) {
-        core.dav.stop();
+        core.dav.stop().await;
         drop(core);
         drop(client);
         for _ in 0..20 {
@@ -883,22 +900,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn webdav_can_restart_immediately_and_preserves_service_on_port_conflict() {
+        let (dir, core, origin, client) = start_test_server().await;
+        let port = core.dav.port().unwrap();
+        for _ in 0..20 {
+            core.dav.start(&core, port).await.unwrap();
+            core.dav.stop().await;
+            core.dav.start(&core, port).await.unwrap();
+            assert_eq!(
+                client.get(&origin).send().await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let occupied = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+            .await
+            .unwrap();
+        assert!(core
+            .dav
+            .start(&core, occupied.local_addr().unwrap().port())
+            .await
+            .is_err());
+        assert_eq!(core.dav.port(), Some(port));
+        assert_eq!(
+            client.get(&origin).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        // Changing to an available port stops the old listener before returning.
+        core.dav.start(&core, 0).await.unwrap();
+        assert_ne!(core.dav.port(), Some(port));
+        let released = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+            .await
+            .unwrap();
+        drop(released);
+        core.dav.stop().await;
+        let (first, second) =
+            tokio::join!(core.dav.start(&core, port), core.dav.start(&core, port));
+        first.unwrap();
+        second.unwrap();
+        stop_test_server(dir, core, client).await;
+    }
+
+    #[tokio::test]
     async fn library_view_filters_mixed_mounts_without_changing_standard_webdav() {
         let (dir, core, origin, client) = start_test_server().await;
         accounts::save_account(&core.db, None, "qa", Some("test-password"), false, true).unwrap();
         let mixed = dir.join("mixed");
         std::fs::create_dir_all(mixed.join("nested/deeper")).unwrap();
-        for name in ["photo.jpg", "clip.mp4", "notes.txt", "nested/inside.jpg", "nested/deeper/outside.jpg"] {
+        for name in [
+            "photo.jpg",
+            "clip.mp4",
+            "notes.txt",
+            "nested/inside.jpg",
+            "nested/deeper/outside.jpg",
+        ] {
             std::fs::write(mixed.join(name), name).unwrap();
         }
-        let mount = |scope: &str| core.db.with(|conn| conn.execute(
+        let mount = |scope: &str| {
+            core.db.with(|conn| conn.execute(
             "INSERT INTO roots(scope,path,name,color,max_depth,created_at) VALUES (?1,?2,'A','#000000',1,0)",
-            params![scope, mixed.to_str().unwrap()])).unwrap();
+            params![scope, mixed.to_str().unwrap()])).unwrap()
+        };
         let list = |path: &str, library: bool| {
-            let request = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), format!("{origin}{path}"))
-                .basic_auth("qa", Some("test-password")).header("Depth", "1");
-            if library { request.header("X-LumoLink-Library", "1").header("X-LumoLink-Library-View", "1") }
-            else { request }
+            let request = client
+                .request(
+                    reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+                    format!("{origin}{path}"),
+                )
+                .basic_auth("qa", Some("test-password"))
+                .header("Depth", "1");
+            if library {
+                request
+                    .header("X-LumoLink-Library", "1")
+                    .header("X-LumoLink-Library-View", "1")
+            } else {
+                request
+            }
         };
         mount("image");
         let root = list("/", true).send().await.unwrap();
@@ -907,25 +983,55 @@ mod tests {
         let xml = root.text().await.unwrap();
         assert_eq!(xml.matches(r#"scope="image""#).count(), 1);
         assert!(!xml.contains(r#"scope="video""#));
-        let pictures = list("/A/", true).send().await.unwrap().text().await.unwrap();
+        let pictures = list("/A/", true)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         assert!(pictures.contains(r#"scope="image""#));
         assert_eq!(pictures.matches("<D:href>/A/photo.jpg</D:href>").count(), 1);
         assert!(!pictures.contains("clip.mp4"));
         assert!(!pictures.contains("notes.txt"));
-        let nested = list("/A/nested/", true).send().await.unwrap().text().await.unwrap();
+        let nested = list("/A/nested/", true)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         assert!(nested.contains("inside.jpg"));
         assert!(!nested.contains("deeper"));
-        assert_eq!(list("/A/nested/deeper/", true).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            list("/A/nested/deeper/", true)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
 
         mount("video");
         let both = list("/", true).send().await.unwrap().text().await.unwrap();
         assert_eq!(both.matches("<D:displayname>A</D:displayname>").count(), 2);
         assert_eq!(both.matches(r#"scope="video""#).count(), 1);
-        let movies = list("/A%20(2)/", true).send().await.unwrap().text().await.unwrap();
-        assert_eq!(movies.matches("<D:href>/A%20(2)/clip.mp4</D:href>").count(), 1);
+        let movies = list("/A%20(2)/", true)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(
+            movies.matches("<D:href>/A%20(2)/clip.mp4</D:href>").count(),
+            1
+        );
         assert!(!movies.contains("photo.jpg"));
         let standard = list("/A/", false).send().await.unwrap();
-        assert!(!standard.headers().contains_key("x-lumolink-transfer-registration"));
+        assert!(!standard
+            .headers()
+            .contains_key("x-lumolink-transfer-registration"));
         let xml = standard.text().await.unwrap();
         assert!(xml.contains("photo.jpg") && xml.contains("clip.mp4") && xml.contains("notes.txt"));
         assert!(!xml.contains("urn:lumolink"));
@@ -936,32 +1042,82 @@ mod tests {
     async fn webdav_registration_is_idempotent_and_bound_to_the_account() {
         let (dir, core, origin, client) = start_test_server().await;
         for name in ["qa", "other"] {
-            accounts::save_account(&core.db, None, name, Some("test-password"), false, true).unwrap();
+            accounts::save_account(&core.db, None, name, Some("test-password"), false, true)
+                .unwrap();
         }
         let endpoint = format!("{origin}{BASE}");
         let token = secret();
-        let register = |name: &str, password: &str| client.post(format!("{endpoint}/register"))
-            .basic_auth(name, Some(password)).json(&serde_json::json!({"name":"Phone","token":token}));
-        let pending = || client.get(format!("{endpoint}/pending?immediate=true")).bearer_auth(&token);
-        assert_eq!(register("qa", "bad").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let register = |name: &str, password: &str| {
+            client
+                .post(format!("{endpoint}/register"))
+                .basic_auth(name, Some(password))
+                .json(&serde_json::json!({"name":"Phone","token":token}))
+        };
+        let pending = || {
+            client
+                .get(format!("{endpoint}/pending?immediate=true"))
+                .bearer_auth(&token)
+        };
+        assert_eq!(
+            register("qa", "bad").send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
         assert!(devices(&core).unwrap().is_empty());
         for _ in 0..2 {
-            assert_eq!(register("qa", "test-password").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+            assert_eq!(
+                register("qa", "test-password")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
         }
         let devices = devices(&core).unwrap();
         assert_eq!(devices.len(), 1);
-        assert_eq!(register("other", "test-password").send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            register("other", "test-password")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(pending().send().await.unwrap().status(), StatusCode::OK);
-        let account = accounts::list_accounts(&core.db).unwrap().into_iter().find(|a| a.username == "qa").unwrap();
+        let account = accounts::list_accounts(&core.db)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.username == "qa")
+            .unwrap();
         accounts::save_account(&core.db, Some(account.id), "qa", None, false, false).unwrap();
         core.dav.invalidate_auth();
-        assert_eq!(pending().send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(register("qa", "test-password").send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            pending().send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            register("qa", "test-password")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
         accounts::save_account(&core.db, Some(account.id), "qa", None, false, true).unwrap();
         assert_eq!(pending().send().await.unwrap().status(), StatusCode::OK);
         revoke(&core, &devices[0].id).unwrap();
-        assert_eq!(register("qa", "test-password").send().await.unwrap().status(), StatusCode::FORBIDDEN);
-        assert_eq!(pending().send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            register("qa", "test-password")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            pending().send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
         assert!(super::devices(&core).unwrap().is_empty());
         stop_test_server(dir, core, client).await;
     }
@@ -1056,14 +1212,23 @@ mod tests {
         );
         let mut events = core.events.subscribe();
         let confirm = |url: &str| client.put(format!("{url}/ack")).bearer_auth(&token);
-        assert_eq!(confirm(&urls[0]).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            confirm(&urls[0]).send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
         clear_history(&core).unwrap();
         let visible = records(&core).unwrap();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].state, "waiting");
         assert!(urls[1].ends_with(&visible[0].id));
-        assert_eq!(confirm(&urls[0]).send().await.unwrap().status(), StatusCode::NO_CONTENT);
-        assert_eq!(confirm(&urls[1]).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            confirm(&urls[0]).send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            confirm(&urls[1]).send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
         assert_eq!(
             confirm(&urls[1]).send().await.unwrap().status(),
             StatusCode::NO_CONTENT
@@ -1120,7 +1285,10 @@ mod tests {
         assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 2);
         clear_history(&core).unwrap();
         assert!(records(&core).unwrap().is_empty());
-        assert_eq!(upload_request(&token).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            upload_request(&token).send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
         assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 2);
 
         queue(&core, &phone.id, vec![], Some("Queued".into())).unwrap();
@@ -1150,11 +1318,21 @@ mod tests {
             .any(|i| i.device == phone.id && i.state == "cancelled"));
         clear_history(&core).unwrap();
         assert!(records(&core).unwrap().is_empty());
-        assert_eq!(std::fs::read(destination.join("payload (1).bin")).unwrap(), [7, 0, 255]);
+        assert_eq!(
+            std::fs::read(destination.join("payload (1).bin")).unwrap(),
+            [7, 0, 255]
+        );
         let reopened = crate::db::Db::open(&dir.join("test.db")).unwrap();
-        assert_eq!(reopened.with(|db| db.query_row(
-            "SELECT count(*) FROM transfers WHERE history_hidden=0", [], |r| r.get::<_, usize>(0)
-        )).unwrap(), 0);
+        assert_eq!(
+            reopened
+                .with(|db| db.query_row(
+                    "SELECT count(*) FROM transfers WHERE history_hidden=0",
+                    [],
+                    |r| r.get::<_, usize>(0)
+                ))
+                .unwrap(),
+            0
+        );
         drop(reopened);
         stop_test_server(dir, core, client).await;
     }

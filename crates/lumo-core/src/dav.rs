@@ -17,9 +17,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use crate::{accounts, catalog};
 use crate::server::serve_file;
 use crate::Core;
+use crate::{accounts, catalog};
 
 /// How long a verified Basic-auth credential stays cached.
 const AUTH_TTL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -40,6 +40,7 @@ const SEGMENT: &AsciiSet = &CONTROLS
 
 #[derive(Default)]
 pub struct DavManager {
+    lifecycle: tokio::sync::Mutex<()>,
     inner: Mutex<Option<Running>>,
     auth: Mutex<HashMap<String, ((i64, bool), Instant)>>,
 }
@@ -77,7 +78,10 @@ impl DavManager {
     }
 
     pub async fn start(&self, core: &Arc<Core>, port: u16) -> Result<(), String> {
-        self.stop();
+        let _lifecycle = self.lifecycle.lock().await;
+        if self.port() == Some(port) {
+            return Ok(());
+        }
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
             .await
             .map_err(|e| format!("无法监听端口 {port}：{e}"))?;
@@ -87,6 +91,7 @@ impl DavManager {
             .merge(crate::transfer::routes())
             .fallback(any(dav_handler))
             .with_state(core.clone());
+        self.stop_running().await;
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -102,12 +107,20 @@ impl DavManager {
         Ok(())
     }
 
-    pub fn stop(&self) {
-        if let Some(mut running) = self.inner.lock().unwrap().take() {
+    pub async fn stop(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_running().await;
+    }
+
+    async fn stop_running(&self) {
+        let running = self.inner.lock().unwrap().take();
+        if let Some(mut running) = running {
             if let Some(tx) = running.shutdown.take() {
                 let _ = tx.send(());
             }
             running.task.abort();
+            // Wait until the listening socket is released before allowing another start.
+            let _ = running.task.await;
         }
     }
 
@@ -212,7 +225,11 @@ fn mounts(core: &Core) -> Vec<Mount> {
 
 enum Target {
     Root,
-    Entry { mount: Mount, rel: String, abs: PathBuf },
+    Entry {
+        mount: Mount,
+        rel: String,
+        abs: PathBuf,
+    },
 }
 
 fn resolve(core: &Core, url_path: &str) -> Result<Target, StatusCode> {
@@ -258,7 +275,11 @@ fn resolve_confined(root: &Path, abs: &Path) -> Result<PathBuf, StatusCode> {
     Ok(resolved)
 }
 
-fn destination_inside_source(src_real: &Path, dst_parent_real: &Path, dst_name: &std::ffi::OsStr) -> bool {
+fn destination_inside_source(
+    src_real: &Path,
+    dst_parent_real: &Path,
+    dst_name: &std::ffi::OsStr,
+) -> bool {
     dst_parent_real.join(dst_name).starts_with(src_real)
 }
 
@@ -297,7 +318,13 @@ fn is_noise(name: &str) -> bool {
         || name.starts_with(".lumolink-put-")
 }
 
-fn in_library(mount: &Mount, path: &Path, name: &str, md: &std::fs::Metadata, depth: usize) -> bool {
+fn in_library(
+    mount: &Mount,
+    path: &Path,
+    name: &str,
+    md: &std::fs::Metadata,
+    depth: usize,
+) -> bool {
     if catalog::is_excluded_directory(name, md.is_dir()) || catalog::is_hidden_or_system(md) {
         return false;
     }
@@ -306,14 +333,21 @@ fn in_library(mount: &Mount, path: &Path, name: &str, md: &std::fs::Metadata, de
         return depth <= max_depth;
     }
     let ext = catalog::file_ext_lower(path);
-    md.is_file() && depth <= max_depth + 1 && match mount.scope.as_str() {
-        "image" => catalog::is_image_ext(&ext),
-        "video" => catalog::is_video_ext(&ext),
-        _ => false,
-    }
+    md.is_file()
+        && depth <= max_depth + 1
+        && match mount.scope.as_str() {
+            "image" => catalog::is_image_ext(&ext),
+            "video" => catalog::is_video_ext(&ext),
+            _ => false,
+        }
 }
 
-fn collection_xml(href: &str, display: &str, mtime: Option<SystemTime>, library: Option<(&str, i64)>) -> String {
+fn collection_xml(
+    href: &str,
+    display: &str,
+    mtime: Option<SystemTime>,
+    library: Option<(&str, i64)>,
+) -> String {
     let mut s = format!(
         "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype><D:collection/></D:resourcetype>",
         xml_escape(href),
@@ -322,11 +356,15 @@ fn collection_xml(href: &str, display: &str, mtime: Option<SystemTime>, library:
     if let Some((scope, max_depth)) = library {
         s.push_str(&format!(
             r#"<L:library xmlns:L="urn:lumolink" scope="{}" max-depth="{}"/>"#,
-            xml_escape(scope), max_depth
+            xml_escape(scope),
+            max_depth
         ));
     }
     if let Some(t) = mtime {
-        s.push_str(&format!("<D:getlastmodified>{}</D:getlastmodified>", http_date(t)));
+        s.push_str(&format!(
+            "<D:getlastmodified>{}</D:getlastmodified>",
+            http_date(t)
+        ));
     }
     s.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n");
     s
@@ -338,7 +376,9 @@ fn file_xml(href: &str, display: &str, path: &Path, md: &std::fs::Metadata) -> S
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let ctype = mime_guess::from_path(path).first_or_octet_stream().to_string();
+    let ctype = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string();
     let etag = format!("\"{:x}-{:x}\"", md.len(), secs);
     format!(
         "<D:response><D:href>{}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname><D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getlastmodified>{}</D:getlastmodified><D:getcontenttype>{}</D:getcontenttype><D:getetag>{}</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n",
@@ -352,23 +392,36 @@ fn file_xml(href: &str, display: &str, path: &Path, md: &std::fs::Metadata) -> S
 }
 
 fn xml_response(status: StatusCode, xml: String) -> Response {
-    let mut res = (status, [(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml).into_response();
-    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let mut res = (
+        status,
+        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+        xml,
+    )
+        .into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
 
 fn unauthorized() -> Response {
     Response::builder()
         .status(StatusCode::UNAUTHORIZED)
-        .header(header::WWW_AUTHENTICATE, "Basic realm=\"LumoLink\", charset=\"UTF-8\"")
+        .header(
+            header::WWW_AUTHENTICATE,
+            "Basic realm=\"LumoLink\", charset=\"UTF-8\"",
+        )
         .body(Body::from("Unauthorized"))
         .unwrap()
 }
 
 fn parse_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let encoded = value.strip_prefix("Basic ").or_else(|| value.strip_prefix("basic "))?;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()?;
+    let encoded = value
+        .strip_prefix("Basic ")
+        .or_else(|| value.strip_prefix("basic "))?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (user, pass) = text.split_once(':')?;
     Some((user.to_string(), pass.to_string()))
@@ -421,7 +474,10 @@ async fn dav_handler(State(core): State<Arc<Core>>, req: Request<Body>) -> Respo
         return unauthorized();
     };
 
-    let is_write = matches!(method.as_str(), "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY");
+    let is_write = matches!(
+        method.as_str(),
+        "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY"
+    );
     if is_write && !can_write {
         return (StatusCode::FORBIDDEN, "read-only account").into_response();
     }
@@ -440,7 +496,10 @@ async fn dav_handler(State(core): State<Arc<Core>>, req: Request<Body>) -> Respo
     }
 }
 
-pub(crate) async fn authenticated_account(core: &Arc<Core>, headers: &HeaderMap) -> Option<(i64, bool)> {
+pub(crate) async fn authenticated_account(
+    core: &Arc<Core>,
+    headers: &HeaderMap,
+) -> Option<(i64, bool)> {
     let (user, pass) = parse_basic_auth(headers)?;
     verify_cached(core, &user, &pass).await
 }
@@ -448,7 +507,10 @@ pub(crate) async fn authenticated_account(core: &Arc<Core>, headers: &HeaderMap)
 fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response {
     let library_header = headers.get("x-lumolink-library");
     let include_library = library_header.is_some_and(|v| v == "1");
-    let filtered = include_library && headers.get("x-lumolink-library-view").is_some_and(|v| v == "1");
+    let filtered = include_library
+        && headers
+            .get("x-lumolink-library-view")
+            .is_some_and(|v| v == "1");
     let depth = headers
         .get("depth")
         .and_then(|v| v.to_str().ok())
@@ -463,7 +525,9 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
         Err(s) => return s.into_response(),
     };
 
-    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n");
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n",
+    );
     match target {
         Target::Root => {
             xml.push_str(&collection_xml("/", "LumoLink", None, None));
@@ -471,9 +535,16 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
                 // Only companion clients need catalog settings. Keep standard DAV listings unchanged.
                 for m in mounts(core) {
                     let href = href_for(&m, "", true);
-                    let mtime = std::fs::metadata(&m.path).ok().and_then(|md| md.modified().ok());
+                    let mtime = std::fs::metadata(&m.path)
+                        .ok()
+                        .and_then(|md| md.modified().ok());
                     let label = if filtered { &m.label } else { &m.vname };
-                    xml.push_str(&collection_xml(&href, label, mtime, include_library.then_some((&m.scope, m.max_depth))));
+                    xml.push_str(&collection_xml(
+                        &href,
+                        label,
+                        mtime,
+                        include_library.then_some((&m.scope, m.max_depth)),
+                    ));
                 }
             }
         }
@@ -485,19 +556,33 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
             let entry_depth = Path::new(&rel).components().count();
             let href = href_for(&mount, &rel, is_dir);
             let display = if rel.is_empty() {
-                if filtered { mount.label.clone() } else { mount.vname.clone() }
+                if filtered {
+                    mount.label.clone()
+                } else {
+                    mount.vname.clone()
+                }
             } else {
                 Path::new(&rel)
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default()
             };
-            if filtered && entry_depth > 0 && !in_library(&mount, &abs, &display, &meta, entry_depth) {
+            if filtered
+                && entry_depth > 0
+                && !in_library(&mount, &abs, &display, &meta, entry_depth)
+            {
                 return StatusCode::NOT_FOUND.into_response();
             }
             if is_dir {
-                xml.push_str(&collection_xml(&href, &display, meta.modified().ok(),
-                    filtered.then_some((&mount.scope, mount.max_depth.clamp(1, 10) - entry_depth as i64))));
+                xml.push_str(&collection_xml(
+                    &href,
+                    &display,
+                    meta.modified().ok(),
+                    filtered.then_some((
+                        &mount.scope,
+                        mount.max_depth.clamp(1, 10) - entry_depth as i64,
+                    )),
+                ));
                 if depth != "0" {
                     if let Ok(rd) = std::fs::read_dir(&abs) {
                         let mut entries: Vec<_> = rd
@@ -508,7 +593,16 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
                                     return None;
                                 }
                                 let md = e.metadata().ok()?;
-                                if filtered && (is_directory_link(&md) || !in_library(&mount, &e.path(), &name, &md, entry_depth + 1)) {
+                                if filtered
+                                    && (is_directory_link(&md)
+                                        || !in_library(
+                                            &mount,
+                                            &e.path(),
+                                            &name,
+                                            &md,
+                                            entry_depth + 1,
+                                        ))
+                                {
                                     return None;
                                 }
                                 let is_dir = md.is_dir();
@@ -524,7 +618,12 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
                             };
                             let child_href = href_for(&mount, &child_rel, md.is_dir());
                             if md.is_dir() {
-                                xml.push_str(&collection_xml(&child_href, &name, md.modified().ok(), None));
+                                xml.push_str(&collection_xml(
+                                    &child_href,
+                                    &name,
+                                    md.modified().ok(),
+                                    None,
+                                ));
                             } else {
                                 xml.push_str(&file_xml(&child_href, &name, &child_path, &md));
                             }
@@ -539,8 +638,13 @@ fn handle_propfind(core: &Core, url_path: &str, headers: &HeaderMap) -> Response
     xml.push_str("</D:multistatus>");
     let mut response = xml_response(StatusCode::MULTI_STATUS, xml);
     if filtered {
-        response.headers_mut().insert("x-lumolink-library-view", HeaderValue::from_static("1"));
-        response.headers_mut().insert("x-lumolink-transfer-registration", HeaderValue::from_static("1"));
+        response
+            .headers_mut()
+            .insert("x-lumolink-library-view", HeaderValue::from_static("1"));
+        response.headers_mut().insert(
+            "x-lumolink-transfer-registration",
+            HeaderValue::from_static("1"),
+        );
     }
     response
 }
@@ -552,7 +656,9 @@ fn is_directory_link(md: &std::fs::Metadata) -> bool {
         md.file_type().is_symlink() || (md.is_dir() && md.file_attributes() & 0x400 != 0)
     }
     #[cfg(not(windows))]
-    { md.file_type().is_symlink() }
+    {
+        md.file_type().is_symlink()
+    }
 }
 
 async fn handle_get(core: &Core, url_path: &str, headers: &HeaderMap, is_head: bool) -> Response {
@@ -561,7 +667,9 @@ async fn handle_get(core: &Core, url_path: &str, headers: &HeaderMap, is_head: b
             if abs.is_dir() {
                 return (StatusCode::METHOD_NOT_ALLOWED, "is a collection").into_response();
             }
-            let ctype = mime_guess::from_path(&abs).first_or_octet_stream().to_string();
+            let ctype = mime_guess::from_path(&abs)
+                .first_or_octet_stream()
+                .to_string();
             serve_file(&abs, headers, &ctype, is_head).await
         }
         Ok(Target::Root) => (StatusCode::METHOD_NOT_ALLOWED, "is a collection").into_response(),
@@ -583,7 +691,10 @@ async fn handle_put(core: &Arc<Core>, url_path: &str, body: Body) -> Response {
         return (StatusCode::CONFLICT, "parent collection missing").into_response();
     }
     let existed = abs.exists();
-    let tmp = parent.join(format!(".lumolink-put-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = parent.join(format!(
+        ".lumolink-put-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let mut file = match tokio::fs::File::create(&tmp).await {
         Ok(f) => f,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -697,8 +808,18 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn handle_move_copy(core: &Arc<Core>, url_path: &str, headers: &HeaderMap, is_move: bool) -> Response {
-    let Ok(Target::Entry { mount: src_mount, rel: src_rel, abs: src_abs }) = resolve(core, url_path) else {
+fn handle_move_copy(
+    core: &Arc<Core>,
+    url_path: &str,
+    headers: &HeaderMap,
+    is_move: bool,
+) -> Response {
+    let Ok(Target::Entry {
+        mount: src_mount,
+        rel: src_rel,
+        abs: src_abs,
+    }) = resolve(core, url_path)
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if src_rel.is_empty() {
@@ -710,7 +831,12 @@ fn handle_move_copy(core: &Arc<Core>, url_path: &str, headers: &HeaderMap, is_mo
     let Some(dest_path) = destination_path(headers) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Ok(Target::Entry { mount: dst_mount, rel: dst_rel, abs: dst_abs }) = resolve(core, &dest_path) else {
+    let Ok(Target::Entry {
+        mount: dst_mount,
+        rel: dst_rel,
+        abs: dst_abs,
+    }) = resolve(core, &dest_path)
+    else {
         return (StatusCode::BAD_GATEWAY, "invalid destination").into_response();
     };
     if dst_rel.is_empty() {
@@ -730,7 +856,11 @@ fn handle_move_copy(core: &Arc<Core>, url_path: &str, headers: &HeaderMap, is_mo
             return StatusCode::CONFLICT.into_response();
         };
         if destination_inside_source(&src_real, &dst_parent, dst_name) {
-            return (StatusCode::CONFLICT, "destination is inside source collection").into_response();
+            return (
+                StatusCode::CONFLICT,
+                "destination is inside source collection",
+            )
+                .into_response();
         }
     }
     if !dst_abs.parent().is_some_and(|p| p.is_dir()) {
@@ -818,7 +948,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn test_dir(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("lumolink-dav-{name}-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("lumolink-dav-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         path
     }
@@ -834,7 +965,10 @@ mod tests {
         std::fs::write(&inside, b"inside").unwrap();
 
         assert!(resolve_confined(&root, &inside).is_ok());
-        assert_eq!(resolve_confined(&root, &outside), Err(StatusCode::FORBIDDEN));
+        assert_eq!(
+            resolve_confined(&root, &outside),
+            Err(StatusCode::FORBIDDEN)
+        );
 
         std::fs::remove_dir_all(base).unwrap();
     }

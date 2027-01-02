@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "LumoLink main window capability",
-  "windows": ["main", "tray-menu"],
+  "windows": ["main", "tray-menu", "screenshot", "pin-*", "player-menu"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",
@@ -10,6 +10,11 @@
     "core:window:allow-close",
     "core:window:allow-start-dragging",
     "core:window:allow-is-maximized",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
     "dialog:default"
   ]
 }

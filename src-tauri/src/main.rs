@@ -2,6 +2,8 @@
 
 mod commands;
 mod player;
+mod player_menu;
+mod screenshot;
 mod transfer;
 mod update;
 
@@ -10,6 +12,18 @@ use std::sync::atomic::Ordering;
 use lumo_core::Core;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
+
+fn webview_browser_args(app: &tauri::AppHandle) -> &str {
+    app.config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .unwrap()
+        .additional_browser_args
+        .as_deref()
+        .unwrap_or_default()
+}
 
 #[cfg(windows)]
 fn shell_open(target: &std::ffi::OsStr) -> bool {
@@ -38,7 +52,7 @@ fn show_main(app: &tauri::AppHandle) {
 }
 
 const TRAY_W: f64 = 208.0;
-const TRAY_H: f64 = 108.0;
+const TRAY_H: f64 = 148.0;
 
 fn hide_tray_menu(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("tray-menu") {
@@ -121,8 +135,13 @@ fn main() {
                             use lumo_core::events::AppEvent;
                             match &ev {
                                 AppEvent::TransferDevicePaired { id, name } => {
-                                    if let Err(e) = transfer::create_shortcut(&event_core, id, name) {
-                                        transfer::notify(&handle, "流光 · 设备已配对", &format!("无法添加发送到菜单：{e}"));
+                                    if let Err(e) = transfer::create_shortcut(&event_core, id, name)
+                                    {
+                                        transfer::notify(
+                                            &handle,
+                                            "流光 · 设备已配对",
+                                            &format!("无法添加发送到菜单：{e}"),
+                                        );
                                     }
                                 }
                                 AppEvent::TransferDeviceUnpaired { id } => {
@@ -130,9 +149,21 @@ fn main() {
                                         eprintln!("Unable to remove Send To shortcut: {e}");
                                     }
                                 }
-                                AppEvent::TransferCompleted { name, count, incoming } => {
-                                    let title = if *incoming { "流光 · 接收完成" } else { "流光 · 发送完成" };
-                                    let body = if *count == 1 { name.clone() } else { format!("{count} 项已保存") };
+                                AppEvent::TransferCompleted {
+                                    name,
+                                    count,
+                                    incoming,
+                                } => {
+                                    let title = if *incoming {
+                                        "流光 · 接收完成"
+                                    } else {
+                                        "流光 · 发送完成"
+                                    };
+                                    let body = if *count == 1 {
+                                        name.clone()
+                                    } else {
+                                        format!("{count} 项已保存")
+                                    };
                                     transfer::notify(&handle, title, &body);
                                 }
                                 _ => {}
@@ -148,6 +179,8 @@ fn main() {
             app.manage(player::PlayerState::default());
             app.manage(commands::AppState { core });
             app.manage(update::UpdateState::default());
+            app.manage(player_menu::MenuState::default());
+            screenshot::init(app.handle())?;
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
                 .tooltip("流光 LumoLink")
@@ -179,6 +212,28 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label().starts_with("pin-") {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    screenshot::close_pin(window.app_handle(), window.label());
+                }
+                return;
+            }
+            if window.label() == "screenshot" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = screenshot::screenshot_cancel(
+                        window.app_handle().clone(),
+                        window.state::<screenshot::ScreenshotState>(),
+                    );
+                }
+                return;
+            }
+            if window.label() == "player-menu" {
+                if matches!(event, tauri::WindowEvent::Focused(false)) {
+                    let _ = player_menu::player_menu_hide(window.app_handle().clone());
+                }
+                return;
+            }
             if window.label() == "tray-menu" {
                 if let tauri::WindowEvent::Focused(false) = event {
                     let _ = window.hide();
@@ -266,6 +321,25 @@ fn main() {
             player::player_set_rect,
             player::player_cmd,
             player::player_close,
+            player_menu::player_menu_open,
+            player_menu::player_menu_data,
+            player_menu::player_menu_hide,
+            player_menu::player_menu_select,
+            screenshot::screenshot_config,
+            screenshot::screenshot_set_enabled,
+            screenshot::screenshot_record_shortcut,
+            screenshot::screenshot_save_directory,
+            screenshot::screenshot_set_shortcut,
+            screenshot::screenshot_set_directory,
+            screenshot::screenshot_start,
+            screenshot::screenshot_load,
+            screenshot::screenshot_ready,
+            screenshot::screenshot_cancel,
+            screenshot::screenshot_copy,
+            screenshot::screenshot_save,
+            screenshot::screenshot_pin,
+            screenshot::screenshot_pin_data,
+            screenshot::screenshot_pin_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumoLink");

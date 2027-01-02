@@ -2282,7 +2282,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumo-core"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2316,8 +2316,11 @@ dependencies = [
 
 [[package]]
 name = "lumolink"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
+ "dirs 5.0.1",
+ "image",
  "lumo-core",
  "serde",
  "serde_json",
